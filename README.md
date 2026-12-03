@@ -60,6 +60,8 @@ El servidor filtra los datos antes de enviarlos: nadie recibe gastos ni fotos fu
 - **No compartas el Google Sheet ni la carpeta de facturas** con los colaboradores. Quien pueda abrir el Sheet ve todo, sin pasar por la app.
 - Las claves se guardan con sal y hash, no en texto. Aun así, es un sistema de usuarios hecho a mano: sirve para un equipo pequeño de confianza. Para algo más grande, usa la versión de Supabase.
 - No hay "olvidé mi clave" por correo: el administrador pone una clave temporal desde **Equipo**.
+- Si el **administrador** olvida su clave: en Apps Script elige la función `recuperarAcceso`, pulsa Ejecutar y lee la clave temporal en "Registro de ejecución".
+- Solo la primera cuenta se registra sola; las demás las crea el administrador, así nadie ajeno puede registrarse desde la página pública.
 - La sesión dura 30 días por dispositivo.
 
 ## Límites de Google Sheets

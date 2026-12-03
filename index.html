@@ -228,7 +228,7 @@ const LLAVE="viaticos-mya-token";
 // Logo oficial si config.js trae LOGO_URL (https); si no carga, queda el nombre en texto.
 (function(){const u=String(CFG.LOGO_URL||"");if(!/^https:\/\//.test(u))return;const caja=document.getElementById("logo"),texto=caja.firstElementChild;
   const img=new Image();img.alt="M&A Capital Inc";img.onload=()=>caja.replaceChildren(img);img.onerror=()=>caja.replaceChildren(texto);img.src=u;})();
-const S={vista:"cargando",demo:!URL_API,modoAuth:"entrar",token:null,uid:null,perfil:null,admin:false,sup:false,ve:false,
+const S={vista:"cargando",demo:!URL_API,modoAuth:"entrar",primerUso:false,token:null,uid:null,perfil:null,admin:false,sup:false,ve:false,
   viajes:[],gastos:[],perfiles:[],tab:"viajes",fViaje:"",fUid:"",fEstado:"",error:"",animar:true,fotos:new Map()};
 const F={blob:null,preview:null,mini:null,busy:false};
 
@@ -289,7 +289,11 @@ async function init(){
   render();
   if(S.demo){await hacer("datos");return;}
   let t=null;try{t=localStorage.getItem(LLAVE);}catch(e){}
-  if(!t){S.vista="auth";render();return;}
+  if(!t){
+    // Sin usuarios todavía: la primera persona crea la cuenta de administrador.
+    try{const e=await api("estado");S.primerUso=e.hayUsuarios===false;if(S.primerUso)S.modoAuth="crear";}catch(e){}
+    S.vista="auth";render();return;
+  }
   S.token=t;
   try{const j=await api("datos");aplicar(j.datos);}catch(e){if(S.vista==="cargando"){S.vista="auth";S.error=e.message;}}
   render();
@@ -313,9 +317,9 @@ function render(){
   if(S.vista==="cargando"){m.append(h("div",{class:"empty"},h("b",null,"Cargando…")));return;}
   if(S.vista==="auth"){m.append(vistaAuth());return;}
   if(S.vista==="forzar"){m.append(vistaForzar());return;}
-  if(S.vista==="espera"){m.append(h("div",{class:"empty"},h("b",null,"Tu cuenta está esperando activación"),
-    "Recursos Humanos debe activarla antes de que puedas registrar gastos. Avísales que ya te registraste con "+S.perfil.correo+".",
-    h("div",{class:"actions",style:"justify-content:center;margin-top:12px"},h("button",{onclick:()=>hacer("datos")},"Ya me activaron, revisar"))));return;}
+  if(S.vista==="espera"){m.append(h("div",{class:"empty"},h("b",null,"Tu cuenta está desactivada"),
+    "Pídele al administrador que la active de nuevo para registrar gastos ("+S.perfil.correo+").",
+    h("div",{class:"actions",style:"justify-content:center;margin-top:12px"},h("button",{onclick:()=>hacer("datos")},"Ya la activaron, revisar"))));return;}
   m.append(vistaApp());
   S.animar=false;
 }
@@ -336,11 +340,12 @@ function vistaAuth(){
     h("label",{for:"a-correo"},"Correo",mail),
     h("label",{for:"a-clave"},reg?"Clave (mínimo 8 caracteres)":"Clave",pass),ok);
   return h("div",{class:"slab auth"},
-    h("h2",null,reg?"Crear cuenta":"Entrar"),
+    h("h2",null,reg?"Crea la cuenta de administrador":"Entrar"),
     S.error?h("div",{class:"note bad"},S.error):null,
+    reg?h("p",{class:"meta",style:"margin:0"},"Es la primera vez que se abre la app. Esta cuenta administra todo: después crearás a los demás desde la pestaña Equipo."):null,
     form,
-    h("button",{class:"link",type:"button",onclick:()=>{S.modoAuth=reg?"entrar":"crear";S.error="";render();}},reg?"Ya tengo cuenta":"Crear una cuenta nueva"),
-    h("p",{class:"hint",style:"margin:0"},reg?"Recursos Humanos debe activar tu cuenta antes de que puedas usarla.":"Si olvidaste tu clave, pide a Recursos Humanos que te ponga una nueva."));
+    S.primerUso?h("button",{class:"link",type:"button",onclick:()=>{S.modoAuth=reg?"entrar":"crear";S.error="";render();}},reg?"Ya tengo cuenta":"Crear la cuenta de administrador"):null,
+    reg?null:h("p",{class:"hint",style:"margin:0"},"Tu cuenta te la crea el administrador y te entrega una clave temporal. Si olvidaste tu clave, pídele una nueva."));
 }
 function vistaForzar(){
   const actual=h("input",{id:"fz-actual",type:"password",required:true,autocomplete:"current-password"});

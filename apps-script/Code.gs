@@ -59,7 +59,7 @@ function doGet() {
 function doPost(e) {
   let p;
   try { p = JSON.parse(e.postData.contents); } catch (x) { return salida({ ok: false, error: 'Solicitud inválida.' }); }
-  const soloLectura = (p.accion === 'datos' || p.accion === 'foto');
+  const soloLectura = (p.accion === 'datos' || p.accion === 'foto' || p.accion === 'estado');
   const lock = LockService.getScriptLock();
   try {
     if (!soloLectura) lock.waitLock(20000);
@@ -87,6 +87,7 @@ function fallo(msg, codigo) {
 
 function despachar(p) {
   switch (p.accion) {
+    case 'estado':    return { hayUsuarios: leer('usuarios').length > 0 };
     case 'registrar': return registrar(p);
     case 'entrar':    return entrar(p);
   }
@@ -197,12 +198,12 @@ function registrar(p) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) || correo.length > 120) throw fallo('Escribe un correo válido.');
   if (!nombre) throw fallo('Escribe tu nombre.');
   if (!claveValida(p.clave)) throw fallo('La clave debe tener al menos 8 caracteres.');
-  const usuarios = leer('usuarios');
-  if (usuarios.some(function (x) { return x.correo === correo; })) throw fallo('Ese correo ya tiene cuenta. Entra con tu clave.');
-  const primero = usuarios.length === 0;          // la primera cuenta queda como administradora
+  // Solo la primera cuenta se registra sola y queda como administradora.
+  // Después, las cuentas las crea el administrador desde Equipo > Nuevo usuario.
+  if (leer('usuarios').length > 0) throw fallo('Las cuentas las crea el administrador. Pídele que te dé de alta.');
   const sal = Utilities.getUuid();
   const u = { id: Utilities.getUuid(), nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
-              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora(), jefe_id: '', debe_cambiar: '' };
+              rol: 'admin', activo: '1', creado: ahora(), jefe_id: '', debe_cambiar: '' };
   agregar('usuarios', u);
   return abrirSesion(u);
 }
@@ -275,6 +276,28 @@ function ponerClave(u, p) {
   cerrarSesionesDe(otro.id);
 }
 
+// RECUPERAR EL ACCESO DEL ADMINISTRADOR
+// Si el administrador olvidó su clave: abre este proyecto en Apps Script, elige la función
+// "recuperarAcceso" y pulsa Ejecutar. En "Registro de ejecución" verás su correo y una clave
+// temporal. Solo quien es dueño de este proyecto puede ejecutarla.
+function recuperarAcceso() {
+  const usuarios = leer('usuarios');
+  const admin = usuarios.filter(function (x) { return x.rol === 'admin' && x.activo === '1'; })[0] || usuarios[0];
+  if (!admin) { Logger.log('Todavía no hay usuarios. Crea la primera cuenta desde la página.'); return; }
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let clave = '';
+  const azar = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid(), Utilities.Charset.UTF_8);
+  for (let i = 0; i < 12; i++) clave += abc.charAt((azar[i] + 256) % abc.length);
+  admin.sal = Utilities.getUuid();
+  admin.hash = hashClave(clave, admin.sal);
+  admin.rol = 'admin';
+  admin.activo = '1';
+  admin.debe_cambiar = '1';
+  actualizar('usuarios', admin);
+  cerrarSesionesDe(admin.id);
+  Logger.log('Entra con el correo ' + admin.correo + ' y la clave temporal ' + clave + ' . La página te pedirá cambiarla.');
+}
+
 // Valida el jefe directo elegido para una persona. Devuelve su id o ''.
 function jefeValido(jefeId, personaId, usuarios) {
   if (!jefeId) return '';
@@ -312,7 +335,8 @@ function perfilPublico(u) {
 
 function datos(u) {
   const perfil = perfilPublico(u);
-  if (u.activo !== '1') return { perfil: perfil, perfiles: [perfil], viajes: [], gastos: [] };
+  // Cuenta desactivada o con clave temporal: no recibe datos hasta resolverlo.
+  if (u.activo !== '1' || u.debe_cambiar === '1') return { perfil: perfil, perfiles: [perfil], viajes: [], gastos: [] };
   const usuarios = leer('usuarios');
   const ve = alcance(u, usuarios);          // null = ve a todos
   const viajes = leer('viajes').map(function (v) {
