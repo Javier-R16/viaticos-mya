@@ -267,6 +267,7 @@ async function api(accion,datos){
     let j;try{j=await r.json();}catch(e){throw new Error("El servidor respondió algo inesperado. Revisa la URL en config.js y que la aplicación web esté implementada para \"Cualquier usuario\".");}
     if(!j.ok){
       if(j.codigo==="sesion"){guardarToken(null);S.vista="auth";render();}
+      if(j.codigo==="clave"){S.vista="forzar";render();}
       throw new Error(j.error||"No se pudo completar.");
     }
     return j;
@@ -278,7 +279,7 @@ function aplicar(d){
   S.sup=d.perfil.activo&&d.perfil.rol==="supervisor";S.ve=S.admin||S.sup;   // ve = ve gastos de otras personas
   S.perfiles=d.perfiles||[];S.viajes=(d.viajes||[]).slice().sort((a,b)=>String(b.desde).localeCompare(String(a.desde)));
   S.gastos=(d.gastos||[]).slice().sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha))||String(b.creado).localeCompare(String(a.creado)));
-  S.vista=d.perfil.activo?"app":"espera";
+  S.vista=d.perfil.debe_cambiar?"forzar":d.perfil.activo?"app":"espera";
 }
 async function hacer(accion,datos,okMsg){
   try{const j=await api(accion,datos);aplicar(j.datos);if(okMsg)toast(okMsg);render();return true;}
@@ -303,6 +304,7 @@ async function salir(){
 /* ---------- render ---------- */
 function render(){
   const c=$("cuenta");c.replaceChildren();
+  if(S.vista==="forzar"&&!S.demo)c.append(h("button",{class:"small",onclick:salir},"Salir"));
   if(S.vista==="app"||S.vista==="espera"){
     if(S.vista==="app")c.append(h("span",{class:"pill neutral"},ROLES[S.perfil.rol]||"Colaborador"));
     if(!S.demo){c.append(h("button",{class:"small",onclick:formClave},"Cambiar clave"));c.append(h("button",{class:"small",onclick:salir},"Salir"));}
@@ -310,6 +312,7 @@ function render(){
   const m=$("main");m.replaceChildren();
   if(S.vista==="cargando"){m.append(h("div",{class:"empty"},h("b",null,"Cargando…")));return;}
   if(S.vista==="auth"){m.append(vistaAuth());return;}
+  if(S.vista==="forzar"){m.append(vistaForzar());return;}
   if(S.vista==="espera"){m.append(h("div",{class:"empty"},h("b",null,"Tu cuenta está esperando activación"),
     "Recursos Humanos debe activarla antes de que puedas registrar gastos. Avísales que ya te registraste con "+S.perfil.correo+".",
     h("div",{class:"actions",style:"justify-content:center;margin-top:12px"},h("button",{onclick:()=>hacer("datos")},"Ya me activaron, revisar"))));return;}
@@ -338,6 +341,18 @@ function vistaAuth(){
     form,
     h("button",{class:"link",type:"button",onclick:()=>{S.modoAuth=reg?"entrar":"crear";S.error="";render();}},reg?"Ya tengo cuenta":"Crear una cuenta nueva"),
     h("p",{class:"hint",style:"margin:0"},reg?"Recursos Humanos debe activar tu cuenta antes de que puedas usarla.":"Si olvidaste tu clave, pide a Recursos Humanos que te ponga una nueva."));
+}
+function vistaForzar(){
+  const actual=h("input",{id:"fz-actual",type:"password",required:true,autocomplete:"current-password"});
+  const nueva=h("input",{id:"fz-nueva",type:"password",required:true,minlength:8,autocomplete:"new-password"});
+  const ok=h("button",{class:"primary",type:"submit"},"Guardar mi clave");
+  return h("div",{class:"slab auth"},h("h2",null,"Crea tu propia clave"),
+    h("p",{class:"meta",style:"margin:0"},"Entraste con una clave temporal. Antes de continuar, cámbiala por una que solo tú conozcas."),
+    h("form",{onsubmit:async e=>{
+      e.preventDefault();if(ok.disabled)return;ok.disabled=true;
+      try{const j=await api("cambiarClave",{actual:actual.value,nueva:nueva.value});S.animar=true;aplicar(j.datos);toast("Clave guardada.");render();}
+      catch(err){ok.disabled=false;toast(err.message);}
+    }},h("label",{for:"fz-actual"},"Clave temporal",actual),h("label",{for:"fz-nueva"},"Clave nueva (mínimo 8 caracteres)",nueva),ok));
 }
 function vistaApp(){
   const box=h("div",{class:"list"+(S.animar?" entra":""),style:"gap:18px"});
@@ -480,8 +495,8 @@ function vistaColab(gs){
 }
 function vistaEquipo(){
   const v=h("section",{class:"list"});
-  v.append(h("h2",null,"Equipo"));
-  v.append(h("p",{class:"meta",style:"margin:0"},"Cada persona crea su cuenta desde la pantalla de entrada. Aquí la activas, eliges su nivel y le asignas su jefe directo."));
+  v.append(h("div",{class:"bar"},h("h2",null,"Equipo"),h("button",{class:"gold",onclick:()=>formUsuario()},"Nuevo usuario")));
+  v.append(h("p",{class:"meta",style:"margin:0"},"Crea aquí a cada persona con su nivel y su jefe directo. Entrará con una clave temporal y la app le pedirá cambiarla."));
   v.append(h("div",{class:"slab niveles"},
     h("div",null,h("b",null,"Administrador"),h("span",{class:"meta"},"Ve y aprueba todo. Gestiona usuarios y viajes.")),
     h("div",null,h("b",null,"Supervisor"),h("span",{class:"meta"},"Registra sus gastos. Ve y aprueba los de las personas que lo tienen como jefe directo.")),
@@ -497,7 +512,8 @@ function vistaEquipo(){
         h("div",null,h("h3",null,(p.nombre||"Sin nombre")+(yo?" (tú)":"")),h("div",{class:"meta"},p.correo),
           h("div",{class:"meta"},(jefe?"Jefe directo: "+(jefe.nombre||jefe.correo):"Sin jefe directo")+(aCargo?" · "+aCargo+(aCargo===1?" persona a cargo":" personas a cargo"):""))),
         h("div",{class:"actions"},h("span",{class:"pill"+(p.rol==="colaborador"?" neutral":"")},ROLES[p.rol]||"Colaborador"),
-          h("span",{class:"pill"+(p.activo?"":" warn")},p.activo?"Activo":"Por activar"))));
+          h("span",{class:"pill"+(p.activo?"":" warn")},p.activo?"Activo":"Por activar"),
+          p.debe_cambiar?h("span",{class:"pill warn"},"Clave temporal"):null)));
     if(!yo){
       const selRol=h("select",{id:"rol-"+p.id,onchange:e=>hacer("cambiarPerfil",{id:p.id,rol:e.target.value},"Nivel actualizado.")},
         Object.keys(ROLES).map(r=>h("option",{value:r,selected:p.rol===r},ROLES[r])));
@@ -594,8 +610,36 @@ function formClave(){
   const nueva=h("input",{id:"c-nueva",type:"password",required:true,minlength:8,autocomplete:"new-password"});
   const ok=h("button",{class:"primary",type:"submit"},"Cambiar clave");
   abrir(h("h2",null,"Cambiar mi clave"),h("form",{onsubmit:enviar(ok,"Guardando…",async()=>{
-      try{await api("cambiarClave",{actual:actual.value,nueva:nueva.value});toast("Clave cambiada.");return true;}catch(e){toast(e.message);return false;}})},
+      try{const j=await api("cambiarClave",{actual:actual.value,nueva:nueva.value});aplicar(j.datos);toast("Clave cambiada.");render();return true;}catch(e){toast(e.message);return false;}})},
     campo("Clave actual",actual),campo("Clave nueva (mínimo 8 caracteres)",nueva),
+    h("div",{class:"actions"},ok,h("button",{type:"button",onclick:cerrar},"Cancelar"))));
+}
+function claveTemporal(){
+  const abc="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  const n=new Uint32Array(10);crypto.getRandomValues(n);
+  return Array.from(n,x=>abc[x%abc.length]).join("");
+}
+function formUsuario(){
+  const nom=h("input",{id:"u-nombre",required:true,maxlength:80,placeholder:"Nombre y apellido",autocomplete:"off"});
+  const mail=h("input",{id:"u-correo",type:"email",required:true,placeholder:"persona@empresa.com",autocomplete:"off"});
+  const rol=h("select",{id:"u-rol"},Object.keys(ROLES).map(r=>h("option",{value:r},ROLES[r])));
+  const jefes=S.perfiles.filter(p=>p.activo&&p.rol!=="colaborador");
+  const jefe=h("select",{id:"u-jefe"},h("option",{value:""},"Sin jefe directo"),jefes.map(j=>h("option",{value:j.id},(j.nombre||j.correo)+" ("+ROLES[j.rol]+")")));
+  const clave=h("input",{id:"u-clave",type:"text",required:true,minlength:8,autocomplete:"off",value:claveTemporal()});
+  const ok=h("button",{class:"primary",type:"submit"},"Crear usuario");
+  abrir(h("h2",null,"Nuevo usuario"),h("form",{onsubmit:enviar(ok,"Creando…",async()=>{
+      const datos={nombre:nom.value.trim(),correo:mail.value.trim().toLowerCase(),rol:rol.value,jefe_id:jefe.value,clave:clave.value};
+      const bien=await hacer("crearUsuario",datos,"Usuario creado.");
+      if(bien)setTimeout(()=>abrir(h("h2",null,"Entrégale estos datos"),
+        h("div",{class:"slab niveles",style:"box-shadow:none;padding:0"},
+          h("div",null,h("b",null,"Correo"),h("span",null,datos.correo)),
+          h("div",null,h("b",null,"Clave temporal"),h("span",{style:"font-family:ui-monospace,monospace"},datos.clave))),
+        h("p",{class:"meta",style:"margin:0"},"Anótala ahora: no se vuelve a mostrar. Al entrar, la app le pedirá crear su propia clave."),
+        h("div",{class:"actions"},h("button",{class:"primary",type:"button",onclick:cerrar},"Listo"))),0);
+      return bien;})},
+    campo("Nombre",nom),campo("Correo",mail),
+    h("div",{class:"two"},campo("Nivel",rol),campo("Jefe directo",jefe)),
+    campo("Clave temporal (puedes cambiarla)",clave),
     h("div",{class:"actions"},ok,h("button",{type:"button",onclick:cerrar},"Cancelar"))));
 }
 function formPonerClave(p){
@@ -685,6 +729,7 @@ async function demoApi(accion,p){
   else if(accion==="borrarGasto")D.gs=D.gs.filter(x=>x.id!==p.id);
   else if(accion==="revisarGasto"){const g=D.gs.find(x=>x.id===p.id);g.estado=p.estado;g.comentario_admin=p.estado==="rechazado"?(p.comentario||""):"";}
   else if(accion==="cambiarPerfil"){const u=D.u.find(x=>x.id===p.id);if(typeof p.activo==="boolean")u.activo=p.activo;if(p.rol)u.rol=p.rol;if(typeof p.jefe_id==="string")u.jefe_id=p.jefe_id;}
+  else if(accion==="crearUsuario")D.u.push({id:id(),nombre:p.nombre,correo:p.correo,rol:p.rol||"colaborador",activo:true,creado:"",jefe_id:p.jefe_id||"",debe_cambiar:true});
   else if(accion==="foto")return {ok:true,imagen:D.full.get(p.id)||D.recibo};
   return {ok:true,datos:{perfil:D.u[0],perfiles:D.u.map(x=>Object.assign({},x)),viajes:D.v.map(x=>Object.assign({},x)),gastos:D.gs.map(x=>Object.assign({},x))}};
 }

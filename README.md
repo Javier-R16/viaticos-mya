@@ -35,7 +35,7 @@ Mientras `config.js` esté vacío, la página abre en **modo demostración** con
 5. Copia la URL que termina en `/exec` y pégala en `config.js`.
 6. **Sube los archivos a GitHub** y activa GitHub Pages (Settings > Pages > rama `main`).
 7. **Crea tu cuenta de inmediato** desde la página: la **primera cuenta que se registra queda como administradora**.
-8. Los demás crean su cuenta y tú los activas en la pestaña **Equipo**. Ahí también nombras a Recursos Humanos como administrador.
+8. Crea a los demás desde la pestaña **Equipo > Nuevo usuario**: nombre, correo, nivel y jefe directo. La app genera una clave temporal; al entrar, cada persona debe cambiarla.
 
 Si luego cambias `Code.gs`: Implementar > Gestionar implementaciones > Editar > Versión nueva.
 

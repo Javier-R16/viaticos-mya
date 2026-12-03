@@ -16,7 +16,7 @@ const CATEGORIAS = ['Transporte', 'Hospedaje', 'Alimentación', 'Combustible', '
 const ESTADOS = ['pendiente', 'aprobado', 'rechazado'];
 const ROLES = ['colaborador', 'supervisor', 'admin'];   // de menor a mayor jerarquía
 const HOJAS = {
-  usuarios: ['id', 'nombre', 'correo', 'sal', 'hash', 'rol', 'activo', 'creado', 'jefe_id'],
+  usuarios: ['id', 'nombre', 'correo', 'sal', 'hash', 'rol', 'activo', 'creado', 'jefe_id', 'debe_cambiar'],
   sesiones: ['token_hash', 'usuario_id', 'expira'],
   viajes:   ['id', 'destino', 'motivo', 'desde', 'hasta', 'presupuesto', 'creado_por', 'creado'],
   gastos:   ['id', 'viaje_id', 'usuario_id', 'fecha', 'categoria', 'comercio', 'monto', 'itbms', 'nota',
@@ -97,6 +97,7 @@ function despachar(p) {
     case 'cambiarClave':  return cambiarClave(u, p);
     case 'foto':          return foto(u, p);
   }
+  if (u.debe_cambiar === '1') throw fallo('Primero cambia tu clave temporal.', 'clave');
   if (u.activo !== '1') throw fallo('Tu cuenta aún no está activa.', 'inactivo');
   switch (p.accion) {
     case 'guardarViaje':  guardarViaje(u, p);  break;
@@ -106,6 +107,7 @@ function despachar(p) {
     case 'revisarGasto':  revisarGasto(u, p);  break;
     case 'cambiarPerfil': cambiarPerfil(u, p); break;
     case 'ponerClave':    ponerClave(u, p);    break;
+    case 'crearUsuario':  crearUsuario(u, p);  break;
     default: throw fallo('Acción desconocida.');
   }
   return { datos: datos(u) };
@@ -200,7 +202,7 @@ function registrar(p) {
   const primero = usuarios.length === 0;          // la primera cuenta queda como administradora
   const sal = Utilities.getUuid();
   const u = { id: Utilities.getUuid(), nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
-              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora(), jefe_id: '' };
+              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora(), jefe_id: '', debe_cambiar: '' };
   agregar('usuarios', u);
   return abrirSesion(u);
 }
@@ -252,10 +254,12 @@ function cerrarSesionesDe(usuarioId) {
 function cambiarClave(u, p) {
   if (typeof p.actual !== 'string' || hashClave(p.actual, u.sal) !== u.hash) throw fallo('La clave actual no coincide.');
   if (!claveValida(p.nueva)) throw fallo('La clave nueva debe tener al menos 8 caracteres.');
+  if (p.nueva === p.actual) throw fallo('La clave nueva debe ser distinta de la actual.');
   u.sal = Utilities.getUuid();
   u.hash = hashClave(p.nueva, u.sal);
+  u.debe_cambiar = '';
   actualizar('usuarios', u);
-  return {};
+  return { datos: datos(u) };
 }
 
 // El administrador le pone una clave temporal a otra persona.
@@ -266,8 +270,35 @@ function ponerClave(u, p) {
   if (!otro) throw fallo('No se encontró a esa persona.');
   otro.sal = Utilities.getUuid();
   otro.hash = hashClave(p.clave, otro.sal);
+  otro.debe_cambiar = '1';                 // al entrar tendrá que poner su propia clave
   actualizar('usuarios', otro);
   cerrarSesionesDe(otro.id);
+}
+
+// Valida el jefe directo elegido para una persona. Devuelve su id o ''.
+function jefeValido(jefeId, personaId, usuarios) {
+  if (!jefeId) return '';
+  const jefe = usuarios.filter(function (x) { return x.id === jefeId; })[0];
+  if (!jefe || jefe.id === personaId) throw fallo('Elige otro jefe directo.');
+  if (jefe.activo !== '1' || jefe.rol === 'colaborador') throw fallo('El jefe directo debe ser un supervisor o administrador activo.');
+  return jefe.id;
+}
+
+// El administrador da de alta a una persona con una clave temporal.
+// La cuenta queda activa y, al entrar por primera vez, se le pide cambiar la clave.
+function crearUsuario(u, p) {
+  if (!esAdmin(u)) throw fallo('Solo el administrador puede crear usuarios.');
+  const correo = String(p.correo || '').trim().toLowerCase();
+  const nombre = texto(p.nombre, 80);
+  if (!nombre) throw fallo('Escribe el nombre.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) || correo.length > 120) throw fallo('Escribe un correo válido.');
+  if (!claveValida(p.clave)) throw fallo('La clave temporal debe tener al menos 8 caracteres.');
+  const usuarios = leer('usuarios');
+  if (usuarios.some(function (x) { return x.correo === correo; })) throw fallo('Ese correo ya tiene cuenta.');
+  const id = Utilities.getUuid(), sal = Utilities.getUuid();
+  agregar('usuarios', { id: id, nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
+                        rol: ROLES.indexOf(p.rol) >= 0 ? p.rol : 'colaborador', activo: '1', creado: ahora(),
+                        jefe_id: jefeValido(String(p.jefe_id || ''), id, usuarios), debe_cambiar: '1' });
 }
 
 /* ------------------------------------------------------------------ */
@@ -276,7 +307,7 @@ function ponerClave(u, p) {
 
 function perfilPublico(u) {
   return { id: u.id, nombre: u.nombre, correo: u.correo, rol: ROLES.indexOf(u.rol) < 0 ? 'colaborador' : u.rol,
-           activo: u.activo === '1', creado: u.creado, jefe_id: u.jefe_id || '' };
+           activo: u.activo === '1', creado: u.creado, jefe_id: u.jefe_id || '', debe_cambiar: u.debe_cambiar === '1' };
 }
 
 function datos(u) {
@@ -403,16 +434,7 @@ function cambiarPerfil(u, p) {
   const todos = leer('usuarios');
   if (typeof p.activo === 'boolean') otro.activo = p.activo ? '1' : '0';
   if (ROLES.indexOf(p.rol) >= 0) otro.rol = p.rol;
-  if (typeof p.jefe_id === 'string') {
-    if (p.jefe_id === '') {
-      otro.jefe_id = '';
-    } else {
-      const jefe = todos.filter(function (x) { return x.id === p.jefe_id; })[0];
-      if (!jefe || jefe.id === otro.id) throw fallo('Elige otro jefe directo.');
-      if (jefe.activo !== '1' || jefe.rol === 'colaborador') throw fallo('El jefe directo debe ser un supervisor o administrador activo.');
-      otro.jefe_id = jefe.id;
-    }
-  }
+  if (typeof p.jefe_id === 'string') otro.jefe_id = jefeValido(p.jefe_id, otro.id, todos);
   actualizar('usuarios', otro);
   // Si deja de ser supervisor o se desactiva, su equipo queda sin jefe directo.
   if (otro.rol === 'colaborador' || otro.activo !== '1') {
