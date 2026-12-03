@@ -39,20 +39,21 @@ Mientras `config.js` esté vacío, la página abre en **modo demostración** con
 
 Si luego cambias `Code.gs`: Implementar > Gestionar implementaciones > Editar > Versión nueva.
 
-## Quién puede hacer qué
+## Jerarquía de usuarios
 
-| Acción | Colaborador | Administrador |
-|---|---|---|
-| Ver y crear viajes | Sí | Sí |
-| Editar o eliminar viajes | No | Sí (eliminar solo si no tiene gastos) |
-| Registrar gastos con factura | Sí | Sí |
-| Ver gastos y facturas | Solo los suyos | Todos |
-| Eliminar un gasto | El suyo, mientras esté pendiente | Cualquiera |
-| Aprobar o rechazar gastos | No | Sí |
-| Activar cuentas, nombrar administradores, poner claves | No | Sí |
-| Descargar Excel (CSV) | De lo suyo | De todo |
+| Acción | Colaborador | Supervisor | Administrador |
+|---|---|---|---|
+| Registrar gastos con foto de factura | Sí | Sí | Sí |
+| Ver y crear viajes | Sí | Sí | Sí |
+| Ver gastos y facturas | Solo los suyos | Los suyos y los de su equipo | Todos |
+| Aprobar o rechazar gastos | No | Los de su equipo (no los propios) | Todos |
+| Eliminar un gasto | El suyo, mientras esté pendiente | El suyo, mientras esté pendiente | Cualquiera |
+| Editar o eliminar viajes | No | No | Sí |
+| Activar cuentas, asignar nivel y jefe directo, poner claves | No | No | Sí |
+| Descargar Excel (CSV) | De lo suyo | De su equipo | De todo |
 
-El servidor filtra los datos antes de enviarlos: un colaborador nunca recibe gastos ni fotos de otro.
+El equipo de un supervisor son las personas que lo tienen como **jefe directo**; se asigna en la pestaña **Equipo**.
+El servidor filtra los datos antes de enviarlos: nadie recibe gastos ni fotos fuera de su alcance.
 
 ## Seguridad: lo que debes saber
 

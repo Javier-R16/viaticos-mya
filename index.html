@@ -155,6 +155,9 @@ select,input{font:inherit;color:var(--ink);background:var(--surface);border:1px 
 .total span:last-child{font-variant-numeric:tabular-nums}
 .who .line{display:flex;justify-content:space-between;gap:10px;font-size:.88rem;color:var(--muted)}
 .who .line span:last-child{font-variant-numeric:tabular-nums}
+.niveles{gap:8px}
+.niveles > div{display:grid;grid-template-columns:120px 1fr;gap:10px;align-items:baseline}
+.niveles b{font-family:var(--display)}
 
 /* --- paneles --- */
 .backdrop{position:fixed;inset:0;background:rgba(6,16,18,.6);display:flex;align-items:flex-end;justify-content:center;z-index:20;perspective:1200px}
@@ -218,13 +221,14 @@ const CATS=["Transporte","Hospedaje","Alimentación","Combustible","Taxi y peaje
 const CORTO={"Transporte":"Transp.","Hospedaje":"Hosped.","Alimentación":"Alim.","Combustible":"Comb.","Taxi y peajes":"Taxi","Otros":"Otros"};
 const MESES=["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
 const ESTADOS={pendiente:"Pendiente",aprobado:"Aprobado",rechazado:"Rechazado"};
+const ROLES={colaborador:"Colaborador",supervisor:"Supervisor",admin:"Administrador"};
 const CFG=window.VIATICOS_CONFIG||{};
 const URL_API=String(CFG.APPS_SCRIPT_URL||"").trim();
 const LLAVE="viaticos-mya-token";
 // Logo oficial si config.js trae LOGO_URL (https); si no carga, queda el nombre en texto.
 (function(){const u=String(CFG.LOGO_URL||"");if(!/^https:\/\//.test(u))return;const caja=document.getElementById("logo"),texto=caja.firstElementChild;
   const img=new Image();img.alt="M&A Capital Inc";img.onload=()=>caja.replaceChildren(img);img.onerror=()=>caja.replaceChildren(texto);img.src=u;})();
-const S={vista:"cargando",demo:!URL_API,modoAuth:"entrar",token:null,uid:null,perfil:null,admin:false,
+const S={vista:"cargando",demo:!URL_API,modoAuth:"entrar",token:null,uid:null,perfil:null,admin:false,sup:false,ve:false,
   viajes:[],gastos:[],perfiles:[],tab:"viajes",fViaje:"",fUid:"",fEstado:"",error:"",animar:true,fotos:new Map()};
 const F={blob:null,preview:null,mini:null,busy:false};
 
@@ -271,6 +275,7 @@ async function api(accion,datos){
 function aplicar(d){
   if(!d)return;
   S.perfil=d.perfil;S.uid=d.perfil.id;S.admin=d.perfil.activo&&d.perfil.rol==="admin";
+  S.sup=d.perfil.activo&&d.perfil.rol==="supervisor";S.ve=S.admin||S.sup;   // ve = ve gastos de otras personas
   S.perfiles=d.perfiles||[];S.viajes=(d.viajes||[]).slice().sort((a,b)=>String(b.desde).localeCompare(String(a.desde)));
   S.gastos=(d.gastos||[]).slice().sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha))||String(b.creado).localeCompare(String(a.creado)));
   S.vista=d.perfil.activo?"app":"espera";
@@ -299,7 +304,7 @@ async function salir(){
 function render(){
   const c=$("cuenta");c.replaceChildren();
   if(S.vista==="app"||S.vista==="espera"){
-    if(S.vista==="app")c.append(h("span",{class:"pill neutral"},S.admin?"Administrador":"Colaborador"));
+    if(S.vista==="app")c.append(h("span",{class:"pill neutral"},ROLES[S.perfil.rol]||"Colaborador"));
     if(!S.demo){c.append(h("button",{class:"small",onclick:formClave},"Cambiar clave"));c.append(h("button",{class:"small",onclick:salir},"Salir"));}
   }
   const m=$("main");m.replaceChildren();
@@ -342,10 +347,10 @@ function vistaApp(){
   const tab=(id,txt)=>h("button",{type:"button","aria-current":S.tab===id?"page":null,onclick:()=>{S.tab=id;S.animar=true;render();}},txt);
   const espera=S.admin?S.perfiles.filter(p=>!p.activo).length:0;
   box.append(h("nav",{class:"tabs","aria-label":"Secciones"},tab("viajes","Viajes"),tab("gastos","Gastos"),
-    S.admin?tab("colaboradores","Por colaborador"):null,
+    S.ve?tab("colaboradores",S.admin?"Por colaborador":"Mi equipo"):null,
     S.admin?tab("equipo","Equipo"+(espera?" ("+espera+")":"")):null));
   if(S.tab==="gastos")box.append(vistaGastos(gs));
-  else if(S.tab==="colaboradores"&&S.admin)box.append(vistaColab(gs));
+  else if(S.tab==="colaboradores"&&S.ve)box.append(vistaColab(gs));
   else if(S.tab==="equipo"&&S.admin)box.append(vistaEquipo());
   else box.append(vistaViajes(gs));
   return box;
@@ -356,7 +361,7 @@ function pase(gs,vivos){
   const t=S.viajes[0];
   return h("div",{class:"escena"},h("div",{class:"flota"},h("div",{class:"pase tilt"},
     h("div",{class:"pase-main"},
-      h("span",{class:"eyebrow"},S.admin?"Gasto del equipo":"Tu gasto"),
+      h("span",{class:"eyebrow"},S.admin?"Gasto del equipo":S.sup?"Gasto de tu equipo":"Tu gasto"),
       h("div",{class:"grande"},money(suma(vivos))),
       h("div",{class:"ruta"},t?[h("b",null,t.destino),fecha(t.desde)+(t.hasta!==t.desde?" al "+fecha(t.hasta):"")]:"Aún no hay viajes")),
     h("div",{class:"pase-stub"},
@@ -417,7 +422,7 @@ function vistaGastos(gs){
   const fl=h("div",{class:"filters"},
     sel("f-viaje","Filtrar por viaje",S.fViaje,x=>{S.fViaje=x;},[["","Todos los viajes"],...S.viajes.map(t=>[t.id,t.destino])]),
     sel("f-estado","Filtrar por estado",S.fEstado,x=>{S.fEstado=x;},[["","Todos los estados"],["pendiente","Pendientes"],["aprobado","Aprobados"],["rechazado","Rechazados"]]));
-  if(S.admin){
+  if(S.ve){
     const ids=[...new Set(gs.map(g=>g.usuario_id))];
     fl.append(sel("f-uid","Filtrar por colaborador",S.fUid,x=>{S.fUid=x;},[["","Todos los colaboradores"],...ids.map(u=>[u,nombre(u)])]));
   }
@@ -432,15 +437,16 @@ function vistaGastos(gs){
     const puedeBorrar=S.admin||(mio&&g.estado==="pendiente");
     const fila=h("div",{class:"row"},thumb,
       h("div",{class:"t"},h("b",null,g.comercio||g.categoria),
-        h("div",{class:"meta"},[g.categoria,fecha(g.fecha),t?t.destino:null,S.admin?nombre(g.usuario_id):null].filter(Boolean).join(" · ")),
+        h("div",{class:"meta"},[g.categoria,fecha(g.fecha),t?t.destino:null,S.ve?nombre(g.usuario_id):null].filter(Boolean).join(" · ")),
         g.nota?h("div",{class:"meta"},g.nota):null),
       h("div",{class:"r"},h("div",{class:"amount"},money(g.monto)),
         num(g.itbms)>0?h("span",{class:"meta"},"ITBMS "+money(g.itbms)):null,pillEstado(g.estado)));
     const extra=h("div",{class:"extra"});
     if(g.estado==="rechazado"&&g.comentario_admin)extra.append(h("div",{class:"note bad"},"Motivo del rechazo: "+g.comentario_admin));
     const acc=h("div",{class:"actions"});
-    if(S.admin&&g.estado!=="aprobado")acc.append(h("button",{class:"small primary",onclick:()=>hacer("revisarGasto",{id:g.id,estado:"aprobado"},"Gasto aprobado.")},"Aprobar"));
-    if(S.admin&&g.estado!=="rechazado")acc.append(h("button",{class:"small",onclick:()=>formRechazo(g)},"Rechazar"));
+    const revisa=S.admin||(S.sup&&!mio);      // el supervisor no aprueba sus propios gastos
+    if(revisa&&g.estado!=="aprobado")acc.append(h("button",{class:"small primary",onclick:()=>hacer("revisarGasto",{id:g.id,estado:"aprobado"},"Gasto aprobado.")},"Aprobar"));
+    if(revisa&&g.estado!=="rechazado")acc.append(h("button",{class:"small",onclick:()=>formRechazo(g)},"Rechazar"));
     if(puedeBorrar)acc.append(borrarBtn(()=>{S.fotos.delete(g.id);hacer("borrarGasto",{id:g.id},"Gasto eliminado.");}));
     if(acc.childNodes.length)extra.append(acc);
     if(extra.childNodes.length)fila.append(extra);
@@ -452,7 +458,7 @@ function vistaGastos(gs){
 }
 function vistaColab(gs){
   const v=h("section",{class:"list"});
-  v.append(h("h2",null,"Cuánto gastó cada colaborador"));
+  v.append(h("h2",null,S.admin?"Cuánto gastó cada colaborador":"Cuánto gastó tu equipo"));
   const por=new Map();
   for(const g of cuentan(gs)){if(!por.has(g.usuario_id))por.set(g.usuario_id,[]);por.get(g.usuario_id).push(g);}
   if(!por.size){v.append(h("div",{class:"empty"},h("b",null,"Todavía nadie ha registrado gastos"),"Cuando un colaborador guarde su primer gasto, aparecerá aquí."));return v;}
@@ -475,19 +481,35 @@ function vistaColab(gs){
 function vistaEquipo(){
   const v=h("section",{class:"list"});
   v.append(h("h2",null,"Equipo"));
-  v.append(h("p",{class:"meta",style:"margin:0"},"Cada persona crea su cuenta desde la pantalla de entrada. Aquí la activas y decides quién es administrador."));
+  v.append(h("p",{class:"meta",style:"margin:0"},"Cada persona crea su cuenta desde la pantalla de entrada. Aquí la activas, eliges su nivel y le asignas su jefe directo."));
+  v.append(h("div",{class:"slab niveles"},
+    h("div",null,h("b",null,"Administrador"),h("span",{class:"meta"},"Ve y aprueba todo. Gestiona usuarios y viajes.")),
+    h("div",null,h("b",null,"Supervisor"),h("span",{class:"meta"},"Registra sus gastos. Ve y aprueba los de las personas que lo tienen como jefe directo.")),
+    h("div",null,h("b",null,"Colaborador"),h("span",{class:"meta"},"Registra sus gastos con la foto de la factura. Ve solo lo suyo."))));
+  const jefes=S.perfiles.filter(p=>p.activo&&p.rol!=="colaborador");
   const orden=[...S.perfiles].sort((a,b)=>Number(a.activo)-Number(b.activo)||String(a.nombre).localeCompare(String(b.nombre)));
   for(const p of orden){
     const yo=p.id===S.uid;
-    v.append(h("article",{class:"slab"},
+    const jefe=S.perfiles.find(x=>x.id===p.jefe_id);
+    const aCargo=S.perfiles.filter(x=>x.jefe_id===p.id).length;
+    const card=h("article",{class:"slab"},
       h("div",{class:"head"},
-        h("div",null,h("h3",null,(p.nombre||"Sin nombre")+(yo?" (tú)":"")),h("div",{class:"meta"},p.correo)),
-        h("div",{class:"actions"},p.rol==="admin"?h("span",{class:"pill"},"Administrador"):null,
-          h("span",{class:"pill"+(p.activo?"":" warn")},p.activo?"Activo":"Por activar"))),
-      yo?null:h("div",{class:"actions"},
+        h("div",null,h("h3",null,(p.nombre||"Sin nombre")+(yo?" (tú)":"")),h("div",{class:"meta"},p.correo),
+          h("div",{class:"meta"},(jefe?"Jefe directo: "+(jefe.nombre||jefe.correo):"Sin jefe directo")+(aCargo?" · "+aCargo+(aCargo===1?" persona a cargo":" personas a cargo"):""))),
+        h("div",{class:"actions"},h("span",{class:"pill"+(p.rol==="colaborador"?" neutral":"")},ROLES[p.rol]||"Colaborador"),
+          h("span",{class:"pill"+(p.activo?"":" warn")},p.activo?"Activo":"Por activar"))));
+    if(!yo){
+      const selRol=h("select",{id:"rol-"+p.id,onchange:e=>hacer("cambiarPerfil",{id:p.id,rol:e.target.value},"Nivel actualizado.")},
+        Object.keys(ROLES).map(r=>h("option",{value:r,selected:p.rol===r},ROLES[r])));
+      const selJefe=h("select",{id:"jefe-"+p.id,onchange:e=>hacer("cambiarPerfil",{id:p.id,jefe_id:e.target.value},"Jefe directo actualizado.")},
+        h("option",{value:"",selected:!p.jefe_id},"Sin jefe directo"),
+        jefes.filter(j=>j.id!==p.id).map(j=>h("option",{value:j.id,selected:p.jefe_id===j.id},(j.nombre||j.correo)+" ("+ROLES[j.rol]+")")));
+      if(p.activo)card.append(h("div",{class:"two"},campo("Nivel",selRol),campo("Jefe directo",selJefe)));
+      card.append(h("div",{class:"actions"},
         h("button",{class:"small"+(p.activo?"":" primary"),onclick:()=>hacer("cambiarPerfil",{id:p.id,activo:!p.activo},"Listo.")},p.activo?"Desactivar":"Activar"),
-        p.activo?h("button",{class:"small",onclick:()=>hacer("cambiarPerfil",{id:p.id,rol:p.rol==="admin"?"colaborador":"admin"},"Listo.")},p.rol==="admin"?"Quitar administrador":"Hacer administrador"):null,
-        h("button",{class:"small",onclick:()=>formPonerClave(p)},"Poner clave nueva"))));
+        h("button",{class:"small",onclick:()=>formPonerClave(p)},"Poner clave nueva")));
+    }
+    v.append(card);
   }
   return v;
 }
@@ -632,8 +654,9 @@ function exportar(lista){
 const DEMO=(()=>{
   const recibo="data:image/svg+xml;utf8,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 150"><rect width="120" height="150" fill="#fbfaf5"/><g fill="#3b4a4a"><rect x="30" y="12" width="60" height="8"/><rect x="14" y="34" width="70" height="4"/><rect x="92" y="34" width="14" height="4"/><rect x="14" y="48" width="54" height="4"/><rect x="92" y="48" width="14" height="4"/><rect x="14" y="62" width="62" height="4"/><rect x="92" y="62" width="14" height="4"/><rect x="14" y="84" width="92" height="2"/><rect x="14" y="96" width="34" height="7"/><rect x="80" y="96" width="26" height="7"/></g><text x="60" y="136" font-size="9" text-anchor="middle" fill="#7a8a8a" font-family="sans-serif">EJEMPLO</text></svg>');
   const u=[{id:"u1",nombre:"Administrador de ejemplo",correo:"admin@ejemplo.com",rol:"admin",activo:true,creado:""},
-           {id:"u2",nombre:"Colaborador Uno",correo:"uno@ejemplo.com",rol:"colaborador",activo:true,creado:""},
-           {id:"u3",nombre:"Colaborador Dos",correo:"dos@ejemplo.com",rol:"colaborador",activo:true,creado:""},
+           {id:"u5",nombre:"Supervisor de ejemplo",correo:"supervisor@ejemplo.com",rol:"supervisor",activo:true,creado:"",jefe_id:""},
+           {id:"u2",nombre:"Colaborador Uno",correo:"uno@ejemplo.com",rol:"colaborador",activo:true,creado:"",jefe_id:"u5"},
+           {id:"u3",nombre:"Colaborador Dos",correo:"dos@ejemplo.com",rol:"colaborador",activo:true,creado:"",jefe_id:"u5"},
            {id:"u4",nombre:"Colaborador Nuevo",correo:"nuevo@ejemplo.com",rol:"colaborador",activo:false,creado:""}];
   const v=[{id:"v1",destino:"David, Chiriquí",motivo:"Visita a clientes",desde:"2026-11-30",hasta:"2026-12-02",presupuesto:600,creado_por:"u1",creado:""},
            {id:"v2",destino:"Santiago, Veraguas",motivo:"Revisión de propiedades",desde:"2026-11-18",hasta:"2026-11-19",presupuesto:250,creado_por:"u1",creado:""},
@@ -661,7 +684,7 @@ async function demoApi(accion,p){
     D.gs.push(Object.assign({},p.gasto,{id:gid,usuario_id:D.yo,tiene_foto:!!p.foto,mini:p.foto?(p.mini||""):"",estado:"pendiente",comentario_admin:"",creado:new Date().toISOString()}));}
   else if(accion==="borrarGasto")D.gs=D.gs.filter(x=>x.id!==p.id);
   else if(accion==="revisarGasto"){const g=D.gs.find(x=>x.id===p.id);g.estado=p.estado;g.comentario_admin=p.estado==="rechazado"?(p.comentario||""):"";}
-  else if(accion==="cambiarPerfil"){const u=D.u.find(x=>x.id===p.id);if(typeof p.activo==="boolean")u.activo=p.activo;if(p.rol)u.rol=p.rol;}
+  else if(accion==="cambiarPerfil"){const u=D.u.find(x=>x.id===p.id);if(typeof p.activo==="boolean")u.activo=p.activo;if(p.rol)u.rol=p.rol;if(typeof p.jefe_id==="string")u.jefe_id=p.jefe_id;}
   else if(accion==="foto")return {ok:true,imagen:D.full.get(p.id)||D.recibo};
   return {ok:true,datos:{perfil:D.u[0],perfiles:D.u.map(x=>Object.assign({},x)),viajes:D.v.map(x=>Object.assign({},x)),gastos:D.gs.map(x=>Object.assign({},x))}};
 }

@@ -14,8 +14,9 @@
 
 const CATEGORIAS = ['Transporte', 'Hospedaje', 'Alimentación', 'Combustible', 'Taxi y peajes', 'Otros'];
 const ESTADOS = ['pendiente', 'aprobado', 'rechazado'];
+const ROLES = ['colaborador', 'supervisor', 'admin'];   // de menor a mayor jerarquía
 const HOJAS = {
-  usuarios: ['id', 'nombre', 'correo', 'sal', 'hash', 'rol', 'activo', 'creado'],
+  usuarios: ['id', 'nombre', 'correo', 'sal', 'hash', 'rol', 'activo', 'creado', 'jefe_id'],
   sesiones: ['token_hash', 'usuario_id', 'expira'],
   viajes:   ['id', 'destino', 'motivo', 'desde', 'hasta', 'presupuesto', 'creado_por', 'creado'],
   gastos:   ['id', 'viaje_id', 'usuario_id', 'fecha', 'categoria', 'comercio', 'monto', 'itbms', 'nota',
@@ -152,6 +153,27 @@ function esFecha(x) { return /^\d{4}-\d{2}-\d{2}$/.test(String(x || '')); }
 function dinero(x) { const n = Math.round(Number(x) * 100) / 100; return isFinite(n) ? n : NaN; }
 function ahora() { return new Date().toISOString(); }
 function esAdmin(u) { return u.activo === '1' && u.rol === 'admin'; }
+function esSupervisor(u) { return u.activo === '1' && u.rol === 'supervisor'; }
+
+// Jerarquía: a quién puede ver cada persona.
+//   admin       -> a todos
+//   supervisor  -> a sí mismo y a quienes lo tienen como jefe directo
+//   colaborador -> solo a sí mismo
+// Devuelve null si ve a todos; si no, un objeto { idUsuario: true }.
+function alcance(u, usuarios) {
+  if (esAdmin(u)) return null;
+  const ids = {};
+  ids[u.id] = true;
+  if (esSupervisor(u)) {
+    (usuarios || leer('usuarios')).forEach(function (x) { if (x.jefe_id === u.id) ids[x.id] = true; });
+  }
+  return ids;
+}
+function puedeVer(u, usuarioId, usuarios) {
+  if (u.activo !== '1') return false;
+  const a = alcance(u, usuarios);
+  return a === null || a[usuarioId] === true;
+}
 
 /* ------------------------------------------------------------------ */
 /* Claves y sesiones                                                   */
@@ -178,7 +200,7 @@ function registrar(p) {
   const primero = usuarios.length === 0;          // la primera cuenta queda como administradora
   const sal = Utilities.getUuid();
   const u = { id: Utilities.getUuid(), nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
-              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora() };
+              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora(), jefe_id: '' };
   agregar('usuarios', u);
   return abrirSesion(u);
 }
@@ -253,32 +275,34 @@ function ponerClave(u, p) {
 /* ------------------------------------------------------------------ */
 
 function perfilPublico(u) {
-  return { id: u.id, nombre: u.nombre, correo: u.correo, rol: u.rol, activo: u.activo === '1', creado: u.creado };
+  return { id: u.id, nombre: u.nombre, correo: u.correo, rol: ROLES.indexOf(u.rol) < 0 ? 'colaborador' : u.rol,
+           activo: u.activo === '1', creado: u.creado, jefe_id: u.jefe_id || '' };
 }
 
 function datos(u) {
   const perfil = perfilPublico(u);
   if (u.activo !== '1') return { perfil: perfil, perfiles: [perfil], viajes: [], gastos: [] };
-  const admin = esAdmin(u);
+  const usuarios = leer('usuarios');
+  const ve = alcance(u, usuarios);          // null = ve a todos
   const viajes = leer('viajes').map(function (v) {
     return { id: v.id, destino: v.destino, motivo: v.motivo, desde: v.desde, hasta: v.hasta,
              presupuesto: Number(v.presupuesto) || 0, creado_por: v.creado_por, creado: v.creado };
   });
   const gastos = leer('gastos')
-    .filter(function (g) { return admin || g.usuario_id === u.id; })
+    .filter(function (g) { return ve === null || ve[g.usuario_id] === true; })
     .map(function (g) {
       return { id: g.id, viaje_id: g.viaje_id, usuario_id: g.usuario_id, fecha: g.fecha, categoria: g.categoria,
                comercio: g.comercio, monto: Number(g.monto) || 0, itbms: Number(g.itbms) || 0, nota: g.nota,
                tiene_foto: !!g.foto_id, mini: g.mini, estado: g.estado, comentario_admin: g.comentario_admin, creado: g.creado };
     });
-  const perfiles = admin ? leer('usuarios').map(perfilPublico) : [perfil];
+  const perfiles = usuarios.filter(function (x) { return ve === null || ve[x.id] === true; }).map(perfilPublico);
   return { perfil: perfil, perfiles: perfiles, viajes: viajes, gastos: gastos };
 }
 
 function foto(u, p) {
   const g = leer('gastos').filter(function (x) { return x.id === p.id; })[0];
   if (!g || !g.foto_id) throw fallo('Ese gasto no tiene factura.');
-  if (!(esAdmin(u) || (u.activo === '1' && g.usuario_id === u.id))) throw fallo('No tienes permiso para ver esta factura.');
+  if (!puedeVer(u, g.usuario_id)) throw fallo('No tienes permiso para ver esta factura.');
   const blob = DriveApp.getFileById(g.foto_id).getBlob();
   return { imagen: 'data:image/jpeg;base64,' + Utilities.base64Encode(blob.getBytes()) };
 }
@@ -354,10 +378,12 @@ function borrarGasto(u, p) {
 }
 
 function revisarGasto(u, p) {
-  if (!esAdmin(u)) throw fallo('Solo el administrador puede aprobar o rechazar.');
   if (ESTADOS.indexOf(p.estado) < 0) throw fallo('Estado inválido.');
   const g = leer('gastos').filter(function (x) { return x.id === p.id; })[0];
   if (!g) throw fallo('Ese gasto ya no existe.');
+  // El administrador revisa cualquiera; el supervisor, solo los de su equipo y nunca los propios.
+  const deSuEquipo = esSupervisor(u) && g.usuario_id !== u.id && puedeVer(u, g.usuario_id);
+  if (!(esAdmin(u) || deSuEquipo)) throw fallo('Solo puedes aprobar o rechazar gastos de tu equipo.');
   g.estado = p.estado;
   g.comentario_admin = p.estado === 'rechazado' ? texto(p.comentario, 200) : '';
   g.revisado_por = u.id;
@@ -374,8 +400,23 @@ function cambiarPerfil(u, p) {
   if (p.id === u.id) throw fallo('No puedes cambiar tu propia cuenta desde aquí.');
   const otro = leer('usuarios').filter(function (x) { return x.id === p.id; })[0];
   if (!otro) throw fallo('No se encontró a esa persona.');
+  const todos = leer('usuarios');
   if (typeof p.activo === 'boolean') otro.activo = p.activo ? '1' : '0';
-  if (p.rol === 'admin' || p.rol === 'colaborador') otro.rol = p.rol;
+  if (ROLES.indexOf(p.rol) >= 0) otro.rol = p.rol;
+  if (typeof p.jefe_id === 'string') {
+    if (p.jefe_id === '') {
+      otro.jefe_id = '';
+    } else {
+      const jefe = todos.filter(function (x) { return x.id === p.jefe_id; })[0];
+      if (!jefe || jefe.id === otro.id) throw fallo('Elige otro jefe directo.');
+      if (jefe.activo !== '1' || jefe.rol === 'colaborador') throw fallo('El jefe directo debe ser un supervisor o administrador activo.');
+      otro.jefe_id = jefe.id;
+    }
+  }
   actualizar('usuarios', otro);
+  // Si deja de ser supervisor o se desactiva, su equipo queda sin jefe directo.
+  if (otro.rol === 'colaborador' || otro.activo !== '1') {
+    todos.forEach(function (x) { if (x.jefe_id === otro.id && x.id !== otro.id) { x.jefe_id = ''; actualizar('usuarios', x); } });
+  }
   if (otro.activo !== '1') cerrarSesionesDe(otro.id);
 }
