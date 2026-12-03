@@ -170,7 +170,7 @@ label{display:flex;flex-direction:column;gap:4px;font-size:.85rem;font-weight:60
 .photo{border:2px dashed var(--edge);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}
 .photo img{max-width:100%;max-height:220px;border-radius:8px;align-self:flex-start}
 .hint{font-size:.82rem;color:var(--muted);font-weight:400}
-.viewer{align-items:center}
+.viewer{align-items:center;background:rgba(4,6,18,.9)}
 .viewer .box{max-width:min(96%,760px);max-height:92%;display:flex;flex-direction:column;gap:12px;align-items:flex-end}
 .viewer img{max-width:100%;max-height:78vh;border-radius:12px;background:var(--surface);box-shadow:0 8px 0 rgba(0,0,0,.5)}
 .auth{max-width:430px;margin:5vh auto 0;width:100%}
@@ -224,6 +224,19 @@ button.primary{background:linear-gradient(180deg,color-mix(in srgb,var(--accent)
 nav.tabs button[aria-current="page"]{box-shadow:0 4px 0 color-mix(in srgb,var(--ink) 55%,black),0 10px 22px -8px var(--accent)}
 .track > i{box-shadow:0 0 12px color-mix(in srgb,var(--accent) 70%,transparent)}
 @media (max-width:520px){.stage{padding:14px 10px 20px;border-radius:22px}.portada{padding:22px 10px 44px}}
+/* --- visor de facturas --- */
+.viewer .box{width:min(96vw,920px);max-width:none;max-height:96dvh;align-items:stretch;gap:10px}
+.visor-top{display:flex;justify-content:space-between;align-items:center;gap:12px;color:#fff}
+.visor-top b{display:block;font-family:var(--display);font-size:1.05rem;overflow-wrap:anywhere}
+.visor-top span{font-size:.86rem;opacity:.8}
+.visor-foto{display:grid;place-items:center;background:#0b0d20;border-radius:14px;min-height:42dvh;overflow:hidden;box-shadow:0 8px 0 rgba(0,0,0,.5)}
+.viewer .visor-foto img{width:100%;max-width:100%;max-height:62dvh;object-fit:contain;border-radius:0;box-shadow:none;background:transparent;animation:none}
+.viewer .visor-foto img.cargando{filter:blur(8px);opacity:.75}
+.visor-nav{display:flex;justify-content:space-between;align-items:center;gap:10px;color:#fff;font-weight:600}
+.tira{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 8px}
+.tira button{flex:none;width:58px;height:58px;padding:0;min-height:0;overflow:hidden;border-radius:10px;font-size:.6rem}
+.tira button img{width:100%;height:100%;object-fit:cover;display:block}
+.tira button[aria-current="true"]{outline:3px solid var(--accent);outline-offset:1px}
 /* --- adaptación por tamaño de pantalla --- */
 .sheet{max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overscroll-behavior:contain}
 .sheet form > .actions:last-child{position:sticky;bottom:-24px;background:var(--surface);padding:10px 0 12px;margin-bottom:-12px;z-index:1}
@@ -287,7 +300,7 @@ nav.tabs button[aria-current="page"]{box-shadow:0 4px 0 color-mix(in srgb,var(--
   <div id="main"></div>
 </div>
 <div class="backdrop" id="sheetWrap" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
-<div class="backdrop viewer" id="viewer" hidden><div class="box"><button id="viewerClose">Cerrar</button><img id="viewerImg" alt="Factura"></div></div>
+<div class="backdrop viewer" id="viewer" hidden><div class="box" id="visor" role="dialog" aria-modal="true" aria-label="Facturas"></div></div>
 <div id="busy" role="status" hidden>Trabajando…</div>
 <div id="toast" role="status" hidden></div>
 
@@ -517,7 +530,9 @@ const filtrados=gs=>gs.filter(g=>(!S.fViaje||g.viaje_id===S.fViaje)&&(!S.fUid||g
 function vistaGastos(gs){
   const v=h("section",{class:"list"});
   const lista=filtrados(gs);
+  const conFoto=lista.filter(g=>g.tiene_foto);
   v.append(h("div",{class:"bar"},h("h2",null,"Gastos"),h("div",{class:"actions"},
+    conFoto.length?h("button",{class:"small",onclick:()=>abrirVisor(conFoto,0)},"Ver todas las facturas ("+conFoto.length+")"):null,
     lista.length?h("button",{class:"small",onclick:()=>exportar(lista)},"Descargar Excel (CSV)"):null,
     S.viajes.length?h("button",{class:"primary",onclick:()=>formGasto(S.fViaje)},"Agregar gasto"):null)));
   const sel=(id,lbl,val,set,ops)=>h("select",{id:id,"aria-label":lbl,onchange:e=>{set(e.target.value);render();}},
@@ -534,7 +549,7 @@ function vistaGastos(gs){
   for(const g of lista){
     const t=viajeDe(g.viaje_id);
     const thumb=g.tiene_foto
-      ?h("button",{class:"thumb","aria-label":"Ver factura",onclick:()=>verFoto(g)},g.mini?h("img",{src:g.mini,alt:""}):"Ver factura")
+      ?h("button",{class:"thumb","aria-label":"Ver factura",onclick:()=>abrirVisor(conFoto,conFoto.indexOf(g))},g.mini?h("img",{src:g.mini,alt:""}):"Ver factura")
       :h("div",{class:"thumb"},"Sin factura");
     const mio=g.usuario_id===S.uid;
     const puedeBorrar=S.admin||(mio&&g.estado==="pendiente");
@@ -547,6 +562,7 @@ function vistaGastos(gs){
     const extra=h("div",{class:"extra"});
     if(g.estado==="rechazado"&&g.comentario_admin)extra.append(h("div",{class:"note bad"},"Motivo del rechazo: "+g.comentario_admin));
     const acc=h("div",{class:"actions"});
+    if(g.tiene_foto)acc.append(h("button",{class:"small",onclick:()=>abrirVisor(conFoto,conFoto.indexOf(g))},"Ver factura"));
     const revisa=S.admin||(S.sup&&!mio);      // el supervisor no aprueba sus propios gastos
     if(revisa&&g.estado!=="aprobado")acc.append(h("button",{class:"small primary",onclick:()=>hacer("revisarGasto",{id:g.id,estado:"aprobado"},"Gasto aprobado.")},"Aprobar"));
     if(revisa&&g.estado!=="rechazado")acc.append(h("button",{class:"small",onclick:()=>formRechazo(g)},"Rechazar"));
@@ -755,15 +771,35 @@ async function reducir(file){
 }
 const aDataUrl=blob=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(blob);});
 
-/* ---------- factura en grande ---------- */
-async function verFoto(g){
-  const img=$("viewerImg");
-  img.src=S.fotos.get(g.id)||g.mini||"";$("viewer").hidden=false;$("viewerClose").focus();
+/* ---------- visor de facturas ---------- */
+const V={lista:[],i:0};
+function abrirVisor(lista,i){if(!lista.length)return;V.lista=lista;V.i=Math.max(0,i);$("viewer").hidden=false;pintarVisor();}
+function moverVisor(d){const n=V.lista.length;if(n<2)return;V.i=(V.i+d+n)%n;pintarVisor();}
+function pintarVisor(){
+  const g=V.lista[V.i],t=viajeDe(g.viaje_id),n=V.lista.length,varios=n>1;
+  const img=h("img",{alt:"Factura de "+(g.comercio||g.categoria),src:S.fotos.get(g.id)||g.mini||null,class:S.fotos.has(g.id)?null:"cargando"});
+  const estado=h("span",null,S.fotos.has(g.id)?"":"Cargando la factura…");
+  const cerrarB=h("button",{type:"button",onclick:cerrarFoto},"Cerrar");
+  $("visor").replaceChildren(
+    h("div",{class:"visor-top"},
+      h("div",null,h("b",null,(g.comercio||g.categoria)+" · "+money(g.monto)),
+        h("span",null,[fecha(g.fecha),t?t.destino:null,S.ve?nombre(g.usuario_id):null].filter(Boolean).join(" · "))),
+      cerrarB),
+    h("div",{class:"visor-foto"},img),
+    h("div",{class:"visor-nav"},
+      varios?h("button",{type:"button",onclick:()=>moverVisor(-1)},"Anterior"):h("span",null),
+      h("span",null,varios?"Factura "+(V.i+1)+" de "+n+" ":"",estado),
+      varios?h("button",{type:"button",onclick:()=>moverVisor(1)},"Siguiente"):h("span",null)),
+    varios?h("div",{class:"tira"},V.lista.map((x,k)=>h("button",{type:"button","aria-current":k===V.i?"true":null,"aria-label":"Factura "+(k+1),onclick:()=>{V.i=k;pintarVisor();}},x.mini?h("img",{src:x.mini,alt:""}):String(k+1)))):null);
+  cerrarB.focus();
+  const act=$("visor").querySelector('.tira [aria-current="true"]');if(act&&act.scrollIntoView)act.scrollIntoView({block:"nearest",inline:"center"});
   if(S.fotos.has(g.id))return;
-  try{const j=await api("foto",{id:g.id});S.fotos.set(g.id,j.imagen);if(!$("viewer").hidden)img.src=j.imagen;}
-  catch(e){toast(e.message);}
+  const id=g.id;
+  api("foto",{id:id}).then(j=>{S.fotos.set(id,j.imagen);
+    if(!$("viewer").hidden&&V.lista[V.i]&&V.lista[V.i].id===id){img.src=j.imagen;img.classList.remove("cargando");estado.textContent="";}
+  }).catch(e=>{estado.textContent="No se pudo cargar.";toast(e.message);});
 }
-function cerrarFoto(){$("viewer").hidden=true;$("viewerImg").removeAttribute("src");}
+function cerrarFoto(){$("viewer").hidden=true;$("visor").replaceChildren();V.lista=[];}
 
 /* ---------- Excel ---------- */
 function exportar(lista){
@@ -823,10 +859,9 @@ async function demoApi(accion,p){
 }
 
 /* ---------- eventos globales ---------- */
-$("viewerClose").addEventListener("click",cerrarFoto);
 $("viewer").addEventListener("click",e=>{if(e.target===$("viewer"))cerrarFoto();});
 $("sheetWrap").addEventListener("click",e=>{if(e.target===$("sheetWrap")&&!F.busy)cerrar();});
-document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;if(!$("viewer").hidden)cerrarFoto();else if(!$("sheetWrap").hidden&&!F.busy)cerrar();});
+document.addEventListener("keydown",e=>{if(!$("viewer").hidden&&e.key==="ArrowRight"){moverVisor(1);return;}if(!$("viewer").hidden&&e.key==="ArrowLeft"){moverVisor(-1);return;}if(e.key!=="Escape")return;if(!$("viewer").hidden)cerrarFoto();else if(!$("sheetWrap").hidden&&!F.busy)cerrar();});
 // Inclinación 3D al pasar el puntero (solo con ratón y sin "reducir movimiento").
 if(matchMedia("(hover:hover) and (pointer:fine)").matches&&!matchMedia("(prefers-reduced-motion:reduce)").matches){
   let ult=null;
