@@ -1,0 +1,73 @@
+# Viáticos M&A Capital (versión 3D con Google Sheets)
+
+App web para registrar los gastos de viaje de los colaboradores, con la foto de cada factura.
+Cada colaborador ve solo lo suyo; Recursos Humanos (administrador) ve todo, aprueba o rechaza y descarga el reporte.
+
+## Estructura
+
+```
+viaticos-mya/
+├── index.html              La app (diseño 3D, pantallas y lógica)
+├── config.js               La URL de tu Apps Script y la del logo
+├── apps-script/
+│   └── Code.gs             El servidor: se pega en Apps Script del Google Sheet
+└── README.md
+```
+
+| Pieza | Dónde vive |
+|---|---|
+| Página | GitHub Pages |
+| Datos | Google Sheet, hojas `usuarios`, `sesiones`, `viajes`, `gastos` |
+| Fotos de facturas | Carpeta privada de Google Drive "Viáticos M&A Capital - Facturas" |
+| Usuarios y claves | Hoja `usuarios` (la clave se guarda cifrada con sal, nunca en texto) |
+
+Mientras `config.js` esté vacío, la página abre en **modo demostración** con datos de ejemplo.
+
+## Instalación
+
+1. **Abre el Google Sheet** de datos (o crea uno vacío).
+2. **Extensiones > Apps Script.** Borra lo que haya y pega todo `apps-script/Code.gs`. Guarda.
+3. Arriba elige la función **`configurar`** y pulsa **Ejecutar**. Acepta los permisos.
+   Esto crea las cuatro hojas y la carpeta de facturas en tu Drive.
+4. **Implementar > Nueva implementación > Aplicación web.**
+   - Ejecutar como: **Yo**
+   - Quién tiene acceso: **Cualquier usuario**
+5. Copia la URL que termina en `/exec` y pégala en `config.js`.
+6. **Sube los archivos a GitHub** y activa GitHub Pages (Settings > Pages > rama `main`).
+7. **Crea tu cuenta de inmediato** desde la página: la **primera cuenta que se registra queda como administradora**.
+8. Los demás crean su cuenta y tú los activas en la pestaña **Equipo**. Ahí también nombras a Recursos Humanos como administrador.
+
+Si luego cambias `Code.gs`: Implementar > Gestionar implementaciones > Editar > Versión nueva.
+
+## Quién puede hacer qué
+
+| Acción | Colaborador | Administrador |
+|---|---|---|
+| Ver y crear viajes | Sí | Sí |
+| Editar o eliminar viajes | No | Sí (eliminar solo si no tiene gastos) |
+| Registrar gastos con factura | Sí | Sí |
+| Ver gastos y facturas | Solo los suyos | Todos |
+| Eliminar un gasto | El suyo, mientras esté pendiente | Cualquiera |
+| Aprobar o rechazar gastos | No | Sí |
+| Activar cuentas, nombrar administradores, poner claves | No | Sí |
+| Descargar Excel (CSV) | De lo suyo | De todo |
+
+El servidor filtra los datos antes de enviarlos: un colaborador nunca recibe gastos ni fotos de otro.
+
+## Seguridad: lo que debes saber
+
+- **No compartas el Google Sheet ni la carpeta de facturas** con los colaboradores. Quien pueda abrir el Sheet ve todo, sin pasar por la app.
+- Las claves se guardan con sal y hash, no en texto. Aun así, es un sistema de usuarios hecho a mano: sirve para un equipo pequeño de confianza. Para algo más grande, usa la versión de Supabase.
+- No hay "olvidé mi clave" por correo: el administrador pone una clave temporal desde **Equipo**.
+- La sesión dura 30 días por dispositivo.
+
+## Límites de Google Sheets
+
+- Cada acción tarda de 1 a 3 segundos (así responde Apps Script).
+- Cómodo hasta unos miles de gastos. Las fotos van a Drive y cuentan contra el espacio de esa cuenta de Google.
+
+## Segunda fase
+
+- Leer la factura con IA para llenar comercio, total e ITBMS.
+- Aviso por correo a Recursos Humanos cuando entra un gasto nuevo (Apps Script puede enviarlo con `MailApp`).
+- Reporte mensual en PDF por colaborador.

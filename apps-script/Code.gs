@@ -1,0 +1,381 @@
+/**
+ * Viáticos M&A Capital — servidor en Google Apps Script.
+ * Los datos viven en este Google Sheet; las fotos de facturas, en una carpeta privada de Drive.
+ *
+ * Instalación (una sola vez):
+ *   1. En el Google Sheet: Extensiones > Apps Script. Borra lo que haya y pega este archivo.
+ *   2. Arriba elige la función "configurar" y pulsa Ejecutar. Acepta los permisos.
+ *   3. Implementar > Nueva implementación > Aplicación web.
+ *        Ejecutar como: Yo.   Quién tiene acceso: Cualquier usuario.
+ *   4. Copia la URL que termina en /exec y pégala en config.js.
+ *
+ * Si cambias este código: Implementar > Gestionar implementaciones > Editar > Versión nueva.
+ */
+
+const CATEGORIAS = ['Transporte', 'Hospedaje', 'Alimentación', 'Combustible', 'Taxi y peajes', 'Otros'];
+const ESTADOS = ['pendiente', 'aprobado', 'rechazado'];
+const HOJAS = {
+  usuarios: ['id', 'nombre', 'correo', 'sal', 'hash', 'rol', 'activo', 'creado'],
+  sesiones: ['token_hash', 'usuario_id', 'expira'],
+  viajes:   ['id', 'destino', 'motivo', 'desde', 'hasta', 'presupuesto', 'creado_por', 'creado'],
+  gastos:   ['id', 'viaje_id', 'usuario_id', 'fecha', 'categoria', 'comercio', 'monto', 'itbms', 'nota',
+             'foto_id', 'mini', 'estado', 'comentario_admin', 'revisado_por', 'revisado_en', 'creado']
+};
+const DIAS_SESION = 30;
+const MAX_FOTO_B64 = 6000000;   // unos 4 MB de imagen
+const MAX_MINI = 30000;
+
+/* ------------------------------------------------------------------ */
+/* Configuración inicial                                               */
+/* ------------------------------------------------------------------ */
+
+function configurar() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(HOJAS).forEach(function (nombre) {
+    let sh = ss.getSheetByName(nombre);
+    if (!sh) sh = ss.insertSheet(nombre);
+    const cab = HOJAS[nombre];
+    sh.getRange(1, 1, sh.getMaxRows(), cab.length).setNumberFormat('@');   // todo como texto
+    sh.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  });
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('CARPETA_FACTURAS')) {
+    const carpeta = DriveApp.createFolder('Viáticos M&A Capital - Facturas');
+    props.setProperty('CARPETA_FACTURAS', carpeta.getId());
+  }
+  Logger.log('Listo. Ahora implementa como aplicación web.');
+}
+
+/* ------------------------------------------------------------------ */
+/* Entrada web                                                         */
+/* ------------------------------------------------------------------ */
+
+function doGet() {
+  return salida({ ok: true, app: 'Viáticos M&A Capital' });
+}
+
+function doPost(e) {
+  let p;
+  try { p = JSON.parse(e.postData.contents); } catch (x) { return salida({ ok: false, error: 'Solicitud inválida.' }); }
+  const soloLectura = (p.accion === 'datos' || p.accion === 'foto');
+  const lock = LockService.getScriptLock();
+  try {
+    if (!soloLectura) lock.waitLock(20000);
+    const r = despachar(p || {});
+    return salida(Object.assign({ ok: true }, r));
+  } catch (err) {
+    if (err && err.publico) return salida({ ok: false, error: err.message, codigo: err.codigo || '' });
+    console.error(err);
+    return salida({ ok: false, error: 'Ocurrió un error en el servidor. Intenta otra vez.' });
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+function salida(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function fallo(msg, codigo) {
+  const e = new Error(msg);
+  e.publico = true;
+  e.codigo = codigo || '';
+  return e;
+}
+
+function despachar(p) {
+  switch (p.accion) {
+    case 'registrar': return registrar(p);
+    case 'entrar':    return entrar(p);
+  }
+  const u = sesion(p.token);
+  switch (p.accion) {
+    case 'datos':         return { datos: datos(u) };
+    case 'salir':         cerrarSesion(p.token); return {};
+    case 'cambiarClave':  return cambiarClave(u, p);
+    case 'foto':          return foto(u, p);
+  }
+  if (u.activo !== '1') throw fallo('Tu cuenta aún no está activa.', 'inactivo');
+  switch (p.accion) {
+    case 'guardarViaje':  guardarViaje(u, p);  break;
+    case 'borrarViaje':   borrarViaje(u, p);   break;
+    case 'guardarGasto':  guardarGasto(u, p);  break;
+    case 'borrarGasto':   borrarGasto(u, p);   break;
+    case 'revisarGasto':  revisarGasto(u, p);  break;
+    case 'cambiarPerfil': cambiarPerfil(u, p); break;
+    case 'ponerClave':    ponerClave(u, p);    break;
+    default: throw fallo('Acción desconocida.');
+  }
+  return { datos: datos(u) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Hojas                                                               */
+/* ------------------------------------------------------------------ */
+
+function hoja(nombre) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nombre);
+  if (!sh) throw fallo('Falta ejecutar la función "configurar" en Apps Script.');
+  return sh;
+}
+
+function leer(nombre) {
+  const v = hoja(nombre).getDataRange().getDisplayValues();
+  const cab = HOJAS[nombre];
+  const out = [];
+  for (let i = 1; i < v.length; i++) {
+    if (!v[i][0]) continue;
+    const o = { _fila: i + 1 };
+    for (let j = 0; j < cab.length; j++) o[cab[j]] = v[i][j] === undefined ? '' : v[i][j];
+    out.push(o);
+  }
+  return out;
+}
+
+function fila(nombre, obj) {
+  return HOJAS[nombre].map(function (c) { return obj[c] === undefined || obj[c] === null ? '' : String(obj[c]); });
+}
+function agregar(nombre, obj) { hoja(nombre).appendRow(fila(nombre, obj)); }
+function actualizar(nombre, obj) { hoja(nombre).getRange(obj._fila, 1, 1, HOJAS[nombre].length).setValues([fila(nombre, obj)]); }
+function eliminar(nombre, obj) { hoja(nombre).deleteRow(obj._fila); }
+
+/* ------------------------------------------------------------------ */
+/* Validación                                                          */
+/* ------------------------------------------------------------------ */
+
+// Texto libre: recorta y quita caracteres iniciales que Sheets tomaría como fórmula.
+function texto(x, max) {
+  return String(x === undefined || x === null ? '' : x).replace(/[\r\n\t]+/g, ' ').replace(/^[=+\-@\s]+/, '').trim().slice(0, max);
+}
+function esFecha(x) { return /^\d{4}-\d{2}-\d{2}$/.test(String(x || '')); }
+function dinero(x) { const n = Math.round(Number(x) * 100) / 100; return isFinite(n) ? n : NaN; }
+function ahora() { return new Date().toISOString(); }
+function esAdmin(u) { return u.activo === '1' && u.rol === 'admin'; }
+
+/* ------------------------------------------------------------------ */
+/* Claves y sesiones                                                   */
+/* ------------------------------------------------------------------ */
+
+function hashClave(clave, sal) {
+  let b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, sal + ':' + clave, Utilities.Charset.UTF_8);
+  for (let i = 0; i < 600; i++) b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, b);
+  return Utilities.base64Encode(b);
+}
+function hashTexto(t) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, t, Utilities.Charset.UTF_8));
+}
+function claveValida(c) { return typeof c === 'string' && c.length >= 8 && c.length <= 100; }
+
+function registrar(p) {
+  const correo = String(p.correo || '').trim().toLowerCase();
+  const nombre = texto(p.nombre, 80);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) || correo.length > 120) throw fallo('Escribe un correo válido.');
+  if (!nombre) throw fallo('Escribe tu nombre.');
+  if (!claveValida(p.clave)) throw fallo('La clave debe tener al menos 8 caracteres.');
+  const usuarios = leer('usuarios');
+  if (usuarios.some(function (x) { return x.correo === correo; })) throw fallo('Ese correo ya tiene cuenta. Entra con tu clave.');
+  const primero = usuarios.length === 0;          // la primera cuenta queda como administradora
+  const sal = Utilities.getUuid();
+  const u = { id: Utilities.getUuid(), nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
+              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora() };
+  agregar('usuarios', u);
+  return abrirSesion(u);
+}
+
+function entrar(p) {
+  const correo = String(p.correo || '').trim().toLowerCase();
+  const cache = CacheService.getScriptCache();
+  const llave = 'intentos:' + hashTexto(correo);
+  const intentos = Number(cache.get(llave) || 0);
+  if (intentos >= 8) throw fallo('Demasiados intentos. Espera 10 minutos.');
+  const u = leer('usuarios').filter(function (x) { return x.correo === correo; })[0];
+  if (!u || typeof p.clave !== 'string' || hashClave(p.clave, u.sal) !== u.hash) {
+    cache.put(llave, String(intentos + 1), 600);
+    throw fallo('Correo o clave incorrectos.');
+  }
+  cache.remove(llave);
+  return abrirSesion(u);
+}
+
+function abrirSesion(u) {
+  const token = Utilities.getUuid() + Utilities.getUuid();
+  const expira = new Date(Date.now() + DIAS_SESION * 86400000).toISOString();
+  const limite = ahora();
+  // Limpia sesiones vencidas (de abajo hacia arriba para no mover filas pendientes).
+  leer('sesiones').reverse().forEach(function (s) { if (s.expira < limite) eliminar('sesiones', s); });
+  agregar('sesiones', { token_hash: hashTexto(token), usuario_id: u.id, expira: expira });
+  return { token: token, datos: datos(u) };
+}
+
+function sesion(token) {
+  if (!token || typeof token !== 'string') throw fallo('Inicia sesión.', 'sesion');
+  const th = hashTexto(token);
+  const s = leer('sesiones').filter(function (x) { return x.token_hash === th; })[0];
+  if (!s || s.expira < ahora()) throw fallo('Tu sesión venció. Entra otra vez.', 'sesion');
+  const u = leer('usuarios').filter(function (x) { return x.id === s.usuario_id; })[0];
+  if (!u) throw fallo('Tu sesión venció. Entra otra vez.', 'sesion');
+  return u;
+}
+
+function cerrarSesion(token) {
+  const th = hashTexto(String(token || ''));
+  leer('sesiones').reverse().forEach(function (s) { if (s.token_hash === th) eliminar('sesiones', s); });
+}
+
+function cerrarSesionesDe(usuarioId) {
+  leer('sesiones').reverse().forEach(function (s) { if (s.usuario_id === usuarioId) eliminar('sesiones', s); });
+}
+
+function cambiarClave(u, p) {
+  if (typeof p.actual !== 'string' || hashClave(p.actual, u.sal) !== u.hash) throw fallo('La clave actual no coincide.');
+  if (!claveValida(p.nueva)) throw fallo('La clave nueva debe tener al menos 8 caracteres.');
+  u.sal = Utilities.getUuid();
+  u.hash = hashClave(p.nueva, u.sal);
+  actualizar('usuarios', u);
+  return {};
+}
+
+// El administrador le pone una clave temporal a otra persona.
+function ponerClave(u, p) {
+  if (!esAdmin(u)) throw fallo('Solo el administrador puede hacer esto.');
+  if (!claveValida(p.clave)) throw fallo('La clave debe tener al menos 8 caracteres.');
+  const otro = leer('usuarios').filter(function (x) { return x.id === p.id; })[0];
+  if (!otro) throw fallo('No se encontró a esa persona.');
+  otro.sal = Utilities.getUuid();
+  otro.hash = hashClave(p.clave, otro.sal);
+  actualizar('usuarios', otro);
+  cerrarSesionesDe(otro.id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lectura: cada quien recibe solo lo que puede ver                    */
+/* ------------------------------------------------------------------ */
+
+function perfilPublico(u) {
+  return { id: u.id, nombre: u.nombre, correo: u.correo, rol: u.rol, activo: u.activo === '1', creado: u.creado };
+}
+
+function datos(u) {
+  const perfil = perfilPublico(u);
+  if (u.activo !== '1') return { perfil: perfil, perfiles: [perfil], viajes: [], gastos: [] };
+  const admin = esAdmin(u);
+  const viajes = leer('viajes').map(function (v) {
+    return { id: v.id, destino: v.destino, motivo: v.motivo, desde: v.desde, hasta: v.hasta,
+             presupuesto: Number(v.presupuesto) || 0, creado_por: v.creado_por, creado: v.creado };
+  });
+  const gastos = leer('gastos')
+    .filter(function (g) { return admin || g.usuario_id === u.id; })
+    .map(function (g) {
+      return { id: g.id, viaje_id: g.viaje_id, usuario_id: g.usuario_id, fecha: g.fecha, categoria: g.categoria,
+               comercio: g.comercio, monto: Number(g.monto) || 0, itbms: Number(g.itbms) || 0, nota: g.nota,
+               tiene_foto: !!g.foto_id, mini: g.mini, estado: g.estado, comentario_admin: g.comentario_admin, creado: g.creado };
+    });
+  const perfiles = admin ? leer('usuarios').map(perfilPublico) : [perfil];
+  return { perfil: perfil, perfiles: perfiles, viajes: viajes, gastos: gastos };
+}
+
+function foto(u, p) {
+  const g = leer('gastos').filter(function (x) { return x.id === p.id; })[0];
+  if (!g || !g.foto_id) throw fallo('Ese gasto no tiene factura.');
+  if (!(esAdmin(u) || (u.activo === '1' && g.usuario_id === u.id))) throw fallo('No tienes permiso para ver esta factura.');
+  const blob = DriveApp.getFileById(g.foto_id).getBlob();
+  return { imagen: 'data:image/jpeg;base64,' + Utilities.base64Encode(blob.getBytes()) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Viajes                                                              */
+/* ------------------------------------------------------------------ */
+
+function guardarViaje(u, p) {
+  const v = p.viaje || {};
+  const destino = texto(v.destino, 80);
+  if (!destino) throw fallo('Escribe el destino.');
+  if (!esFecha(v.desde) || !esFecha(v.hasta)) throw fallo('Revisa las fechas del viaje.');
+  if (v.hasta < v.desde) throw fallo('La fecha de regreso no puede ser antes de la salida.');
+  const pres = dinero(v.presupuesto || 0);
+  if (!(pres >= 0)) throw fallo('Revisa el presupuesto.');
+  if (v.id) {
+    if (!esAdmin(u)) throw fallo('Solo el administrador puede editar viajes.');
+    const actual = leer('viajes').filter(function (x) { return x.id === v.id; })[0];
+    if (!actual) throw fallo('Ese viaje ya no existe.');
+    actual.destino = destino; actual.motivo = texto(v.motivo, 120);
+    actual.desde = v.desde; actual.hasta = v.hasta; actual.presupuesto = pres.toFixed(2);
+    actualizar('viajes', actual);
+  } else {
+    agregar('viajes', { id: Utilities.getUuid(), destino: destino, motivo: texto(v.motivo, 120), desde: v.desde, hasta: v.hasta,
+                        presupuesto: pres.toFixed(2), creado_por: u.id, creado: ahora() });
+  }
+}
+
+function borrarViaje(u, p) {
+  if (!esAdmin(u)) throw fallo('Solo el administrador puede eliminar viajes.');
+  const v = leer('viajes').filter(function (x) { return x.id === p.id; })[0];
+  if (!v) return;
+  if (leer('gastos').some(function (g) { return g.viaje_id === v.id; })) throw fallo('Ese viaje tiene gastos. Elimina primero los gastos.');
+  eliminar('viajes', v);
+}
+
+/* ------------------------------------------------------------------ */
+/* Gastos                                                              */
+/* ------------------------------------------------------------------ */
+
+function guardarGasto(u, p) {
+  const g = p.gasto || {};
+  if (!leer('viajes').some(function (v) { return v.id === g.viaje_id; })) throw fallo('Elige un viaje.');
+  if (!esFecha(g.fecha)) throw fallo('Revisa la fecha del gasto.');
+  if (CATEGORIAS.indexOf(g.categoria) < 0) throw fallo('Elige una categoría.');
+  const monto = dinero(g.monto), itbms = dinero(g.itbms || 0);
+  if (!(monto > 0)) throw fallo('Escribe el monto del gasto.');
+  if (!(itbms >= 0)) throw fallo('Revisa el ITBMS.');
+  const id = Utilities.getUuid();
+  let fotoId = '', mini = '';
+  if (p.foto) {
+    const b64 = String(p.foto).replace(/^data:image\/jpeg;base64,/, '');
+    if (b64.length > MAX_FOTO_B64) throw fallo('La foto pesa demasiado. Toma otra más liviana.');
+    let bytes;
+    try { bytes = Utilities.base64Decode(b64); } catch (x) { throw fallo('No se pudo leer la foto.'); }
+    const carpeta = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('CARPETA_FACTURAS'));
+    fotoId = carpeta.createFile(Utilities.newBlob(bytes, 'image/jpeg', id + '.jpg')).getId();
+    if (typeof p.mini === 'string' && p.mini.length <= MAX_MINI && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(p.mini)) mini = p.mini;
+  }
+  agregar('gastos', { id: id, viaje_id: g.viaje_id, usuario_id: u.id, fecha: g.fecha, categoria: g.categoria,
+                      comercio: texto(g.comercio, 80), monto: monto.toFixed(2), itbms: itbms.toFixed(2), nota: texto(g.nota, 160),
+                      foto_id: fotoId, mini: mini, estado: 'pendiente', comentario_admin: '', revisado_por: '', revisado_en: '', creado: ahora() });
+}
+
+function borrarGasto(u, p) {
+  const g = leer('gastos').filter(function (x) { return x.id === p.id; })[0];
+  if (!g) return;
+  const propio = g.usuario_id === u.id && g.estado === 'pendiente';
+  if (!(esAdmin(u) || propio)) throw fallo('Solo puedes eliminar tus gastos pendientes.');
+  if (g.foto_id) { try { DriveApp.getFileById(g.foto_id).setTrashed(true); } catch (x) {} }
+  eliminar('gastos', g);
+}
+
+function revisarGasto(u, p) {
+  if (!esAdmin(u)) throw fallo('Solo el administrador puede aprobar o rechazar.');
+  if (ESTADOS.indexOf(p.estado) < 0) throw fallo('Estado inválido.');
+  const g = leer('gastos').filter(function (x) { return x.id === p.id; })[0];
+  if (!g) throw fallo('Ese gasto ya no existe.');
+  g.estado = p.estado;
+  g.comentario_admin = p.estado === 'rechazado' ? texto(p.comentario, 200) : '';
+  g.revisado_por = u.id;
+  g.revisado_en = ahora();
+  actualizar('gastos', g);
+}
+
+/* ------------------------------------------------------------------ */
+/* Equipo                                                              */
+/* ------------------------------------------------------------------ */
+
+function cambiarPerfil(u, p) {
+  if (!esAdmin(u)) throw fallo('Solo el administrador puede hacer esto.');
+  if (p.id === u.id) throw fallo('No puedes cambiar tu propia cuenta desde aquí.');
+  const otro = leer('usuarios').filter(function (x) { return x.id === p.id; })[0];
+  if (!otro) throw fallo('No se encontró a esa persona.');
+  if (typeof p.activo === 'boolean') otro.activo = p.activo ? '1' : '0';
+  if (p.rol === 'admin' || p.rol === 'colaborador') otro.rol = p.rol;
+  actualizar('usuarios', otro);
+  if (otro.activo !== '1') cerrarSesionesDe(otro.id);
+}
