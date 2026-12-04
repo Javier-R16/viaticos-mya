@@ -426,8 +426,8 @@ function guardarGasto(u, p) {
 function borrarGasto(u, p) {
   const g = leer('gastos').filter(function (x) { return x.id === p.id; })[0];
   if (!g) return;
-  const propio = g.usuario_id === u.id && g.estado === 'pendiente';
-  if (!(esAdmin(u) || propio)) throw fallo('Solo puedes eliminar tus gastos pendientes.');
+  const propio = g.usuario_id === u.id;
+  if (!(esAdmin(u) || propio)) throw fallo('Solo puedes eliminar tus propios gastos.');
   if (g.foto_id) { try { DriveApp.getFileById(g.foto_id).setTrashed(true); } catch (x) {} }
   eliminar('gastos', g);
 }

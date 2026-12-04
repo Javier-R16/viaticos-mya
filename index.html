@@ -340,7 +340,7 @@ const hoy=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()
 let toastT;function toast(msg){const t=$("toast");t.textContent=msg;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>{t.hidden=true;},4500);}
 function nombre(uid){if(uid===S.uid)return "Tú";const p=S.perfiles.find(x=>x.id===uid);return (p&&(p.nombre||p.correo))||"Colaborador";}
 const viajeDe=id=>S.viajes.find(v=>v.id===id);
-const cuentan=gs=>gs.filter(g=>g.estado!=="rechazado");
+const cuentan=gs=>gs;
 const suma=gs=>gs.reduce((a,g)=>a+num(g.monto),0);
 function pillEstado(e){return h("span",{class:"pill"+(e==="pendiente"?" warn":e==="rechazado"?" bad":"")},ESTADOS[e]||e);}
 function guardarToken(t){S.token=t;try{if(t)localStorage.setItem(LLAVE,t);else localStorage.removeItem(LLAVE);}catch(e){}}
@@ -482,7 +482,7 @@ function pase(gs,vivos){
       h("div",{class:"ruta"},t?[h("b",null,t.destino),fecha(t.desde)+(t.hasta!==t.desde?" al "+fecha(t.hasta):"")]:"Aún no hay viajes")),
     h("div",{class:"pase-stub"},
       h("div",null,h("b",null,vivos.length),h("span",null,"gastos")),
-      h("div",{class:pend?"alerta":null},h("b",null,pend),h("span",null,"por revisar")),
+      h("div",null,h("b",null,S.viajes.length),h("span",null,S.viajes.length===1?"viaje":"viajes")),
       h("div",{class:sin?"alerta":null},h("b",null,sin),h("span",null,"sin factura"))))));
 }
 function columnas(vivos){
@@ -538,8 +538,7 @@ function vistaGastos(gs){
   const sel=(id,lbl,val,set,ops)=>h("select",{id:id,"aria-label":lbl,onchange:e=>{set(e.target.value);render();}},
     ops.map(o=>h("option",{value:o[0],selected:val===o[0]},o[1])));
   const fl=h("div",{class:"filters"},
-    sel("f-viaje","Filtrar por viaje",S.fViaje,x=>{S.fViaje=x;},[["","Todos los viajes"],...S.viajes.map(t=>[t.id,t.destino])]),
-    sel("f-estado","Filtrar por estado",S.fEstado,x=>{S.fEstado=x;},[["","Todos los estados"],["pendiente","Pendientes"],["aprobado","Aprobados"],["rechazado","Rechazados"]]));
+    sel("f-viaje","Filtrar por viaje",S.fViaje,x=>{S.fViaje=x;},[["","Todos los viajes"],...S.viajes.map(t=>[t.id,t.destino])]));
   if(S.ve){
     const ids=[...new Set(gs.map(g=>g.usuario_id))];
     fl.append(sel("f-uid","Filtrar por colaborador",S.fUid,x=>{S.fUid=x;},[["","Todos los colaboradores"],...ids.map(u=>[u,nombre(u)])]));
@@ -552,27 +551,23 @@ function vistaGastos(gs){
       ?h("button",{class:"thumb","aria-label":"Ver factura",onclick:()=>abrirVisor(conFoto,conFoto.indexOf(g))},g.mini?h("img",{src:g.mini,alt:""}):"Ver factura")
       :h("div",{class:"thumb"},"Sin factura");
     const mio=g.usuario_id===S.uid;
-    const puedeBorrar=S.admin||(mio&&g.estado==="pendiente");
+    const puedeBorrar=S.admin||mio;
     const fila=h("div",{class:"row"},thumb,
       h("div",{class:"t"},h("b",null,g.comercio||g.categoria),
         h("div",{class:"meta"},[g.categoria,fecha(g.fecha),t?t.destino:null,S.ve?nombre(g.usuario_id):null].filter(Boolean).join(" · ")),
         g.nota?h("div",{class:"meta"},g.nota):null),
       h("div",{class:"r"},h("div",{class:"amount"},money(g.monto)),
-        num(g.itbms)>0?h("span",{class:"meta"},"ITBMS "+money(g.itbms)):null,pillEstado(g.estado)));
+        num(g.itbms)>0?h("span",{class:"meta"},"ITBMS "+money(g.itbms)):null));
     const extra=h("div",{class:"extra"});
-    if(g.estado==="rechazado"&&g.comentario_admin)extra.append(h("div",{class:"note bad"},"Motivo del rechazo: "+g.comentario_admin));
     const acc=h("div",{class:"actions"});
     if(g.tiene_foto)acc.append(h("button",{class:"small",onclick:()=>abrirVisor(conFoto,conFoto.indexOf(g))},"Ver factura"));
-    const revisa=S.admin||(S.sup&&!mio);      // el supervisor no aprueba sus propios gastos
-    if(revisa&&g.estado!=="aprobado")acc.append(h("button",{class:"small primary",onclick:()=>hacer("revisarGasto",{id:g.id,estado:"aprobado"},"Gasto aprobado.")},"Aprobar"));
-    if(revisa&&g.estado!=="rechazado")acc.append(h("button",{class:"small",onclick:()=>formRechazo(g)},"Rechazar"));
     if(puedeBorrar)acc.append(borrarBtn(()=>{S.fotos.delete(g.id);hacer("borrarGasto",{id:g.id},"Gasto eliminado.");}));
     if(acc.childNodes.length)extra.append(acc);
     if(extra.childNodes.length)fila.append(extra);
     v.append(fila);
   }
   const vivos=cuentan(lista);
-  v.append(h("div",{class:"total"},h("span",null,"Total de "+vivos.length+(vivos.length===1?" gasto":" gastos")+" (sin rechazados)"),h("span",null,money(suma(vivos)))));
+  v.append(h("div",{class:"total"},h("span",null,"Total de "+vivos.length+(vivos.length===1?" gasto":" gastos")),h("span",null,money(suma(vivos)))));
   return v;
 }
 function vistaColab(gs){
@@ -587,7 +582,7 @@ function vistaColab(gs){
     const card=h("article",{class:"slab tilt who"});
     const pend=f.arr.filter(g=>g.estado==="pendiente").length;
     card.append(h("div",{class:"head"},h("div",null,h("h3",null,nombre(f.u)),
-      h("div",{class:"meta"},f.arr.length+(f.arr.length===1?" gasto":" gastos")+(pend?" · "+pend+" por revisar":""))),h("div",{class:"amount"},money(f.tot))));
+      h("div",{class:"meta"},f.arr.length+(f.arr.length===1?" gasto":" gastos"))),h("div",{class:"amount"},money(f.tot))));
     card.append(h("div",{class:"track"},h("i",{style:"width:"+Math.round(f.tot/max*100)+"%"})));
     const pv=new Map();
     for(const g of f.arr)pv.set(g.viaje_id,(pv.get(g.viaje_id)||0)+num(g.monto));
@@ -602,8 +597,8 @@ function vistaEquipo(){
   v.append(h("div",{class:"bar"},h("h2",null,"Equipo"),h("button",{class:"gold",onclick:()=>formUsuario()},"Nuevo usuario")));
   v.append(h("p",{class:"meta",style:"margin:0"},"Crea aquí a cada persona con su nivel y su jefe directo. Entrará con una clave temporal y la app le pedirá cambiarla."));
   v.append(h("div",{class:"slab niveles"},
-    h("div",null,h("b",null,"Administrador"),h("span",{class:"meta"},"Ve y aprueba todo. Gestiona usuarios y viajes.")),
-    h("div",null,h("b",null,"Supervisor"),h("span",{class:"meta"},"Registra sus gastos. Ve y aprueba los de las personas que lo tienen como jefe directo.")),
+    h("div",null,h("b",null,"Administrador"),h("span",{class:"meta"},"Ve los gastos y facturas de todos. Gestiona usuarios y viajes.")),
+    h("div",null,h("b",null,"Supervisor"),h("span",{class:"meta"},"Registra sus gastos. Ve los de las personas que lo tienen como jefe directo.")),
     h("div",null,h("b",null,"Colaborador"),h("span",{class:"meta"},"Registra sus gastos con la foto de la factura. Ve solo lo suyo."))));
   const jefes=S.perfiles.filter(p=>p.activo&&p.rol!=="colaborador");
   const orden=[...S.perfiles].sort((a,b)=>Number(a.activo)-Number(b.activo)||String(a.nombre).localeCompare(String(b.nombre)));
@@ -804,11 +799,10 @@ function cerrarFoto(){$("viewer").hidden=true;$("visor").replaceChildren();V.lis
 /* ---------- Excel ---------- */
 function exportar(lista){
   const q=x=>'"'+String(x==null?"":x).replace(/"/g,'""')+'"';
-  const filas=[["Colaborador","Correo","Viaje","Fecha","Categoría","Comercio","Monto","ITBMS","Estado","Motivo de rechazo","Nota","Tiene factura"]];
+  const filas=[["Colaborador","Correo","Viaje","Fecha","Categoría","Comercio","Monto","ITBMS","Nota","Tiene factura"]];
   for(const g of lista){
     const p=S.perfiles.find(x=>x.id===g.usuario_id),t=viajeDe(g.viaje_id);
-    filas.push([p?(p.nombre||p.correo):"",p?p.correo:"",t?t.destino:"",g.fecha,g.categoria,g.comercio,num(g.monto).toFixed(2),num(g.itbms).toFixed(2),
-      ESTADOS[g.estado]||g.estado,g.comentario_admin||"",g.nota,g.tiene_foto?"Sí":"No"]);
+    filas.push([p?(p.nombre||p.correo):"",p?p.correo:"",t?t.destino:"",g.fecha,g.categoria,g.comercio,num(g.monto).toFixed(2),num(g.itbms).toFixed(2), g.nota,g.tiene_foto?"Sí":"No"]);
   }
   const csv="﻿"+filas.map(f=>f.map(q).join(",")).join("\r\n");
   try{

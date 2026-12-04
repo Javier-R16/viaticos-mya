@@ -46,8 +46,7 @@ Si luego cambias `Code.gs`: Implementar > Gestionar implementaciones > Editar > 
 | Registrar gastos con foto de factura | Sí | Sí | Sí |
 | Ver y crear viajes | Sí | Sí | Sí |
 | Ver gastos y facturas | Solo los suyos | Los suyos y los de su equipo | Todos |
-| Aprobar o rechazar gastos | No | Los de su equipo (no los propios) | Todos |
-| Eliminar un gasto | El suyo, mientras esté pendiente | El suyo, mientras esté pendiente | Cualquiera |
+| Eliminar un gasto | El suyo | El suyo | Cualquiera |
 | Editar o eliminar viajes | No | No | Sí |
 | Activar cuentas, asignar nivel y jefe directo, poner claves | No | No | Sí |
 | Descargar Excel (CSV) | De lo suyo | De su equipo | De todo |
