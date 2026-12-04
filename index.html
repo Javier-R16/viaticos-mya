@@ -372,7 +372,7 @@ function aplicar(d){
   S.vista=d.perfil.debe_cambiar?"forzar":d.perfil.activo?"app":"espera";
 }
 async function hacer(accion,datos,okMsg){
-  try{const j=await api(accion,datos);aplicar(j.datos);if(okMsg)toast(okMsg);render();return true;}
+  try{const j=await api(accion,datos);aplicar(j.datos);if(j.aviso||okMsg)toast(j.aviso||okMsg);render();return true;}
   catch(e){toast(e.message);render();return false;}
 }
 async function init(){
@@ -407,8 +407,8 @@ function render(){
   if(S.vista==="cargando"){m.append(h("div",{class:"empty"},h("b",null,"Cargando…")));return;}
   if(S.vista==="auth"){m.append(h("div",{class:"stage portada"},h("div",{class:"suelo"}),h("div",{class:"orbe o1"}),h("div",{class:"orbe o2"}),vistaAuth()));return;}
   if(S.vista==="forzar"){m.append(h("div",{class:"stage portada"},h("div",{class:"suelo"}),h("div",{class:"orbe o1"}),h("div",{class:"orbe o2"}),vistaForzar()));return;}
-  if(S.vista==="espera"){m.append(h("div",{class:"empty"},h("b",null,"Tu cuenta está desactivada"),
-    "Pídele al administrador que la active de nuevo para registrar gastos ("+S.perfil.correo+").",
+  if(S.vista==="espera"){m.append(h("div",{class:"empty"},h("b",null,"Tu cuenta está esperando activación"),
+    "Tu cuenta ("+S.perfil.correo+") está registrada. El administrador ya recibió el aviso; cuando la active te llegará un correo.",
     h("div",{class:"actions",style:"justify-content:center;margin-top:12px"},h("button",{onclick:()=>hacer("datos")},"Ya la activaron, revisar"))));return;}
   m.append(vistaApp());
   S.animar=false;
@@ -429,13 +429,18 @@ function vistaAuth(){
     reg?h("label",{for:"a-nombre"},"Nombre",nom):null,
     h("label",{for:"a-correo"},"Correo",mail),
     h("label",{for:"a-clave"},reg?"Clave (mínimo 8 caracteres)":"Clave",pass),ok);
+  const olvido=h("button",{class:"link",type:"button",onclick:async()=>{
+    const correo=mail.value.trim();if(!correo){toast("Escribe tu correo arriba y vuelve a tocar aquí.");mail.focus();return;}
+    try{const j=await api("recuperar",{correo:correo});toast(j.aviso||"Revisa tu correo.");}catch(err){toast(err.message);}
+  }},"Olvidé mi clave");
   return h("div",{class:"slab auth"},
-    h("h2",null,reg?"Crea la cuenta de administrador":"Entrar"),
+    h("h2",null,reg?(S.primerUso?"Crea la cuenta de administrador":"Crear cuenta"):"Entrar"),
     S.error?h("div",{class:"note bad"},S.error):null,
-    reg?h("p",{class:"meta",style:"margin:0"},"Es la primera vez que se abre la app. Esta cuenta administra todo: después crearás a los demás desde la pestaña Equipo."):null,
+    reg?h("p",{class:"meta",style:"margin:0"},S.primerUso?"Es la primera vez que se abre la app. Esta cuenta administra todo.":"Al registrarte, el administrador recibe un aviso y activa tu cuenta. Te llegará un correo cuando esté lista."):null,
     form,
-    S.primerUso?h("button",{class:"link",type:"button",onclick:()=>{S.modoAuth=reg?"entrar":"crear";S.error="";render();}},reg?"Ya tengo cuenta":"Crear la cuenta de administrador"):null,
-    reg?null:h("p",{class:"hint",style:"margin:0"},"Tu cuenta te la crea el administrador y te entrega una clave temporal. Si olvidaste tu clave, pídele una nueva."));
+    h("div",{class:"bar"},
+      h("button",{class:"link",type:"button",onclick:()=>{S.modoAuth=reg?"entrar":"crear";S.error="";render();}},reg?"Ya tengo cuenta":"Crear una cuenta nueva"),
+      reg?null:olvido));
 }
 function vistaForzar(){
   const actual=h("input",{id:"fz-actual",type:"password",required:true,autocomplete:"current-password"});
@@ -600,7 +605,7 @@ function vistaColab(gs){
 function vistaEquipo(){
   const v=h("section",{class:"list"});
   v.append(h("div",{class:"bar"},h("h2",null,"Equipo"),h("button",{class:"gold",onclick:()=>formUsuario()},"Nuevo usuario")));
-  v.append(h("p",{class:"meta",style:"margin:0"},"Crea aquí a cada persona con su nivel y su jefe directo. Entrará con una clave temporal y la app le pedirá cambiarla."));
+  v.append(h("p",{class:"meta",style:"margin:0"},"Crea aquí a cada persona: le llega un correo con su clave temporal. También pueden registrarse solas y tú las activas aquí."));
   v.append(h("div",{class:"slab niveles"},
     h("div",null,h("b",null,"Administrador"),h("span",{class:"meta"},"Ve y aprueba todo. Gestiona usuarios y viajes.")),
     h("div",null,h("b",null,"Supervisor"),h("span",{class:"meta"},"Registra sus gastos. Ve y aprueba los de las personas que lo tienen como jefe directo.")),
@@ -718,32 +723,17 @@ function formClave(){
     campo("Clave actual",actual),campo("Clave nueva (mínimo 8 caracteres)",nueva),
     h("div",{class:"actions"},ok,h("button",{type:"button",onclick:cerrar},"Cancelar"))));
 }
-function claveTemporal(){
-  const abc="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  const n=new Uint32Array(10);crypto.getRandomValues(n);
-  return Array.from(n,x=>abc[x%abc.length]).join("");
-}
 function formUsuario(){
   const nom=h("input",{id:"u-nombre",required:true,maxlength:80,placeholder:"Nombre y apellido",autocomplete:"off"});
   const mail=h("input",{id:"u-correo",type:"email",required:true,placeholder:"persona@empresa.com",autocomplete:"off"});
   const rol=h("select",{id:"u-rol"},Object.keys(ROLES).map(r=>h("option",{value:r},ROLES[r])));
   const jefes=S.perfiles.filter(p=>p.activo&&p.rol!=="colaborador");
   const jefe=h("select",{id:"u-jefe"},h("option",{value:""},"Sin jefe directo"),jefes.map(j=>h("option",{value:j.id},(j.nombre||j.correo)+" ("+ROLES[j.rol]+")")));
-  const clave=h("input",{id:"u-clave",type:"text",required:true,minlength:8,autocomplete:"off",value:claveTemporal()});
-  const ok=h("button",{class:"primary",type:"submit"},"Crear usuario");
-  abrir(h("h2",null,"Nuevo usuario"),h("form",{onsubmit:enviar(ok,"Creando…",async()=>{
-      const datos={nombre:nom.value.trim(),correo:mail.value.trim().toLowerCase(),rol:rol.value,jefe_id:jefe.value,clave:clave.value};
-      const bien=await hacer("crearUsuario",datos,"Usuario creado.");
-      if(bien)setTimeout(()=>abrir(h("h2",null,"Entrégale estos datos"),
-        h("div",{class:"slab niveles",style:"box-shadow:none;padding:0"},
-          h("div",null,h("b",null,"Correo"),h("span",null,datos.correo)),
-          h("div",null,h("b",null,"Clave temporal"),h("span",{style:"font-family:ui-monospace,monospace"},datos.clave))),
-        h("p",{class:"meta",style:"margin:0"},"Anótala ahora: no se vuelve a mostrar. Al entrar, la app le pedirá crear su propia clave."),
-        h("div",{class:"actions"},h("button",{class:"primary",type:"button",onclick:cerrar},"Listo"))),0);
-      return bien;})},
+  const ok=h("button",{class:"primary",type:"submit"},"Crear y enviar correo");
+  abrir(h("h2",null,"Nuevo usuario"),h("form",{onsubmit:enviar(ok,"Creando…",()=>hacer("crearUsuario",{nombre:nom.value.trim(),correo:mail.value.trim().toLowerCase(),rol:rol.value,jefe_id:jefe.value},"Usuario creado."))},
     campo("Nombre",nom),campo("Correo",mail),
     h("div",{class:"two"},campo("Nivel",rol),campo("Jefe directo",jefe)),
-    campo("Clave temporal (puedes cambiarla)",clave),
+    h("p",{class:"hint",style:"margin:0"},"Le llegará un correo con su usuario y una clave temporal. Al entrar deberá crear su propia clave."),
     h("div",{class:"actions"},ok,h("button",{type:"button",onclick:cerrar},"Cancelar"))));
 }
 function formPonerClave(p){

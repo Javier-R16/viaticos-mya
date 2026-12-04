@@ -23,6 +23,9 @@ const HOJAS = {
              'foto_id', 'mini', 'estado', 'comentario_admin', 'revisado_por', 'revisado_en', 'creado']
 };
 const DIAS_SESION = 30;
+const APP_URL = 'https://viaticos-mya.vercel.app';     // enlace que va en los correos
+const REMITENTE = 'Viáticos M&A Capital';
+let AVISO = '';                                         // mensaje extra para quien hizo la acción
 const MAX_FOTO_B64 = 6000000;   // unos 4 MB de imagen
 const MAX_MINI = 30000;
 
@@ -59,6 +62,7 @@ function doGet() {
 function doPost(e) {
   let p;
   try { p = JSON.parse(e.postData.contents); } catch (x) { return salida({ ok: false, error: 'Solicitud inválida.' }); }
+  AVISO = '';
   const soloLectura = (p.accion === 'datos' || p.accion === 'foto' || p.accion === 'estado');
   const lock = LockService.getScriptLock();
   try {
@@ -90,6 +94,7 @@ function despachar(p) {
     case 'estado':    return { hayUsuarios: leer('usuarios').length > 0 };
     case 'registrar': return registrar(p);
     case 'entrar':    return entrar(p);
+    case 'recuperar': return recuperar(p);
   }
   const u = sesion(p.token);
   switch (p.accion) {
@@ -111,7 +116,7 @@ function despachar(p) {
     case 'crearUsuario':  crearUsuario(u, p);  break;
     default: throw fallo('Acción desconocida.');
   }
-  return { datos: datos(u) };
+  return { datos: datos(u), aviso: AVISO };
 }
 
 /* ------------------------------------------------------------------ */
@@ -143,6 +148,62 @@ function fila(nombre, obj) {
 function agregar(nombre, obj) { hoja(nombre).appendRow(fila(nombre, obj)); }
 function actualizar(nombre, obj) { hoja(nombre).getRange(obj._fila, 1, 1, HOJAS[nombre].length).setValues([fila(nombre, obj)]); }
 function eliminar(nombre, obj) { hoja(nombre).deleteRow(obj._fila); }
+
+/* ------------------------------------------------------------------ */
+/* Correo (sale desde el Gmail de la cuenta dueña de este script)      */
+/* ------------------------------------------------------------------ */
+
+function esc(x) {
+  return String(x === undefined || x === null ? '' : x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Envía un correo sencillo. Nunca detiene la acción principal: si falla, devuelve false.
+function enviarCorreo(para, asunto, lineas) {
+  try {
+    const lista = (Array.isArray(para) ? para : [para]).filter(function (x) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(x || '')); });
+    if (!lista.length) return false;
+    const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#14183d;max-width:520px">' +
+      '<div style="background:#14183d;color:#fff;padding:14px 18px;border-radius:10px 10px 0 0;border-bottom:4px solid #1fb3d8"><b>M&amp;A Capital</b> · Viáticos</div>' +
+      '<div style="border:1px solid #dde2ea;border-top:0;padding:18px;border-radius:0 0 10px 10px">' +
+      lineas.map(function (l) { return '<p style="margin:0 0 12px">' + l + '</p>'; }).join('') +
+      '<p style="margin:16px 0 0"><a href="' + APP_URL + '" style="background:#1fb3d8;color:#0b0d20;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:bold">Abrir Viáticos</a></p>' +
+      '</div></div>';
+    const plano = lineas.map(function (l) { return l.replace(/<[^>]+>/g, ''); }).join('\n\n') + '\n\n' + APP_URL;
+    MailApp.sendEmail({ to: lista.join(','), subject: asunto, body: plano, htmlBody: html, name: REMITENTE });
+    return true;
+  } catch (err) {
+    console.error('No se pudo enviar el correo: ' + err);
+    return false;
+  }
+}
+
+function correosAdmin(usuarios, menosId) {
+  return usuarios.filter(function (x) { return x.rol === 'admin' && x.activo === '1' && x.id !== menosId; }).map(function (x) { return x.correo; });
+}
+
+function claveAleatoria() {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const azar = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid(), Utilities.Charset.UTF_8);
+  let clave = '';
+  for (let i = 0; i < 12; i++) clave += abc.charAt((azar[i] + 256) % abc.length);
+  return clave;
+}
+
+// Límite simple por hora para acciones públicas (registro, recuperar clave).
+function limite(llave, maximo) {
+  const cache = CacheService.getScriptCache();
+  const n = Number(cache.get(llave) || 0);
+  if (n >= maximo) throw fallo('Demasiados intentos. Prueba de nuevo en una hora.');
+  cache.put(llave, String(n + 1), 3600);
+}
+
+// Ejecuta esta función desde el editor para autorizar el envío de correos y probarlo.
+function probarCorreo() {
+  const admin = leer('usuarios').filter(function (x) { return x.rol === 'admin' && x.activo === '1'; })[0];
+  if (!admin) { Logger.log('Primero crea la cuenta de administrador desde la página.'); return; }
+  const ok = enviarCorreo(admin.correo, 'Prueba de correo de Viáticos', ['Hola ' + esc(admin.nombre) + ':', 'Si lees esto, el envío de correos de Viáticos funciona.']);
+  Logger.log(ok ? 'Correo de prueba enviado a ' + admin.correo : 'No se pudo enviar. Revisa los permisos.');
+}
 
 /* ------------------------------------------------------------------ */
 /* Validación                                                          */
@@ -198,12 +259,22 @@ function registrar(p) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) || correo.length > 120) throw fallo('Escribe un correo válido.');
   if (!nombre) throw fallo('Escribe tu nombre.');
   if (!claveValida(p.clave)) throw fallo('La clave debe tener al menos 8 caracteres.');
-  // Solo la primera cuenta se registra sola y queda como administradora.
-  // Después, las cuentas las crea el administrador desde Equipo > Nuevo usuario.
-  if (leer('usuarios').length > 0) throw fallo('Las cuentas las crea el administrador. Pídele que te dé de alta.');
+  const usuarios = leer('usuarios');
+  if (usuarios.some(function (x) { return x.correo === correo; })) throw fallo('Ese correo ya tiene cuenta. Entra con tu clave o usa "Olvidé mi clave".');
+  const primero = usuarios.length === 0;          // la primera cuenta queda como administradora
+  if (!primero) {
+    limite('registros', 15);
+    if (usuarios.filter(function (x) { return x.activo !== '1'; }).length >= 40) throw fallo('Hay muchas solicitudes sin revisar. Avísale al administrador.');
+  }
   const sal = Utilities.getUuid();
   const u = { id: Utilities.getUuid(), nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
-              rol: 'admin', activo: '1', creado: ahora(), jefe_id: '', debe_cambiar: '' };
+              rol: primero ? 'admin' : 'colaborador', activo: primero ? '1' : '0', creado: ahora(), jefe_id: '', debe_cambiar: '' };
+  if (!primero) {
+    enviarCorreo(correosAdmin(usuarios), 'Nueva solicitud de cuenta en Viáticos',
+      ['<b>' + esc(nombre) + '</b> (' + esc(correo) + ') pidió una cuenta.', 'Entra a la pestaña <b>Equipo</b> para activarla y asignarle nivel y jefe directo.']);
+    enviarCorreo(correo, 'Recibimos tu solicitud de cuenta',
+      ['Hola ' + esc(nombre) + ':', 'Tu cuenta de Viáticos quedó registrada. El administrador debe activarla; te avisaremos por correo cuando esté lista.']);
+  }
   agregar('usuarios', u);
   return abrirSesion(u);
 }
@@ -263,6 +334,28 @@ function cambiarClave(u, p) {
   return { datos: datos(u) };
 }
 
+// "Olvidé mi clave": envía una clave temporal al correo de la cuenta.
+// Responde siempre igual, exista o no el correo, para no revelar quién tiene cuenta.
+function recuperar(p) {
+  const correo = String(p.correo || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) throw fallo('Escribe tu correo.');
+  limite('recuperar:' + hashTexto(correo), 3);
+  const u = leer('usuarios').filter(function (x) { return x.correo === correo; })[0];
+  if (u && u.activo === '1') {
+    const clave = claveAleatoria();
+    if (enviarCorreo(u.correo, 'Tu clave temporal de Viáticos',
+          ['Hola ' + esc(u.nombre) + ':', 'Tu clave temporal es: <b style="font-family:monospace;font-size:17px">' + esc(clave) + '</b>',
+           'Al entrar, la app te pedirá crear una clave nueva. Si no pediste este cambio, avísale al administrador.'])) {
+      u.sal = Utilities.getUuid();
+      u.hash = hashClave(clave, u.sal);
+      u.debe_cambiar = '1';
+      actualizar('usuarios', u);
+      cerrarSesionesDe(u.id);
+    }
+  }
+  return { aviso: 'Si ese correo tiene una cuenta activa, le enviamos una clave temporal.' };
+}
+
 // El administrador le pone una clave temporal a otra persona.
 function ponerClave(u, p) {
   if (!esAdmin(u)) throw fallo('Solo el administrador puede hacer esto.');
@@ -284,10 +377,7 @@ function recuperarAcceso() {
   const usuarios = leer('usuarios');
   const admin = usuarios.filter(function (x) { return x.rol === 'admin' && x.activo === '1'; })[0] || usuarios[0];
   if (!admin) { Logger.log('Todavía no hay usuarios. Crea la primera cuenta desde la página.'); return; }
-  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
-  let clave = '';
-  const azar = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid(), Utilities.Charset.UTF_8);
-  for (let i = 0; i < 12; i++) clave += abc.charAt((azar[i] + 256) % abc.length);
+  const clave = claveAleatoria();
   admin.sal = Utilities.getUuid();
   admin.hash = hashClave(clave, admin.sal);
   admin.rol = 'admin';
@@ -315,13 +405,19 @@ function crearUsuario(u, p) {
   const nombre = texto(p.nombre, 80);
   if (!nombre) throw fallo('Escribe el nombre.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) || correo.length > 120) throw fallo('Escribe un correo válido.');
-  if (!claveValida(p.clave)) throw fallo('La clave temporal debe tener al menos 8 caracteres.');
   const usuarios = leer('usuarios');
   if (usuarios.some(function (x) { return x.correo === correo; })) throw fallo('Ese correo ya tiene cuenta.');
+  const clave = claveAleatoria();
   const id = Utilities.getUuid(), sal = Utilities.getUuid();
-  agregar('usuarios', { id: id, nombre: nombre, correo: correo, sal: sal, hash: hashClave(p.clave, sal),
+  agregar('usuarios', { id: id, nombre: nombre, correo: correo, sal: sal, hash: hashClave(clave, sal),
                         rol: ROLES.indexOf(p.rol) >= 0 ? p.rol : 'colaborador', activo: '1', creado: ahora(),
                         jefe_id: jefeValido(String(p.jefe_id || ''), id, usuarios), debe_cambiar: '1' });
+  const ok = enviarCorreo(correo, 'Tu cuenta de Viáticos M&A Capital',
+    ['Hola ' + esc(nombre) + ':', esc(u.nombre) + ' te creó una cuenta para registrar tus gastos de viaje.',
+     'Usuario: <b>' + esc(correo) + '</b><br>Clave temporal: <b style="font-family:monospace;font-size:17px">' + esc(clave) + '</b>',
+     'Al entrar por primera vez, la app te pedirá crear tu propia clave.']);
+  AVISO = ok ? 'Usuario creado. Le enviamos un correo a ' + correo + ' con su clave temporal.'
+             : 'Usuario creado, pero no se pudo enviar el correo. Usa "Poner clave nueva" para darle acceso.';
 }
 
 /* ------------------------------------------------------------------ */
@@ -421,6 +517,14 @@ function guardarGasto(u, p) {
   agregar('gastos', { id: id, viaje_id: g.viaje_id, usuario_id: u.id, fecha: g.fecha, categoria: g.categoria,
                       comercio: texto(g.comercio, 80), monto: monto.toFixed(2), itbms: itbms.toFixed(2), nota: texto(g.nota, 160),
                       foto_id: fotoId, mini: mini, estado: 'pendiente', comentario_admin: '', revisado_por: '', revisado_en: '', creado: ahora() });
+  // Aviso a quien debe revisarlo: el jefe directo; si no tiene, los administradores.
+  const usuarios = leer('usuarios');
+  const jefe = usuarios.filter(function (x) { return x.id === u.jefe_id && x.activo === '1'; })[0];
+  const viaje = leer('viajes').filter(function (v) { return v.id === g.viaje_id; })[0];
+  enviarCorreo(jefe && jefe.id !== u.id ? jefe.correo : correosAdmin(usuarios, u.id), 'Gasto por revisar: ' + u.nombre + ' · $' + monto.toFixed(2),
+    ['<b>' + esc(u.nombre) + '</b> registró un gasto de <b>$' + monto.toFixed(2) + '</b>.',
+     esc(g.categoria) + (texto(g.comercio, 80) ? ' · ' + esc(texto(g.comercio, 80)) : '') + ' · ' + esc(g.fecha) + (viaje ? ' · Viaje: ' + esc(viaje.destino) : ''),
+     fotoId ? 'Incluye la foto de la factura.' : 'No adjuntó factura.']);
 }
 
 function borrarGasto(u, p) {
@@ -444,6 +548,12 @@ function revisarGasto(u, p) {
   g.revisado_por = u.id;
   g.revisado_en = ahora();
   actualizar('gastos', g);
+  const dueno = leer('usuarios').filter(function (x) { return x.id === g.usuario_id; })[0];
+  if (dueno && dueno.id !== u.id && p.estado !== 'pendiente') {
+    enviarCorreo(dueno.correo, 'Tu gasto de $' + g.monto + ' fue ' + p.estado,
+      ['Hola ' + esc(dueno.nombre) + ':', esc(u.nombre) + ' marcó como <b>' + p.estado + '</b> tu gasto de <b>$' + esc(g.monto) + '</b> (' + esc(g.categoria) + (g.comercio ? ' · ' + esc(g.comercio) : '') + ', ' + esc(g.fecha) + ').']
+        .concat(g.comentario_admin ? ['Motivo: ' + esc(g.comentario_admin)] : []));
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -456,10 +566,14 @@ function cambiarPerfil(u, p) {
   const otro = leer('usuarios').filter(function (x) { return x.id === p.id; })[0];
   if (!otro) throw fallo('No se encontró a esa persona.');
   const todos = leer('usuarios');
+  const estabaActivo = otro.activo === '1';
   if (typeof p.activo === 'boolean') otro.activo = p.activo ? '1' : '0';
   if (ROLES.indexOf(p.rol) >= 0) otro.rol = p.rol;
   if (typeof p.jefe_id === 'string') otro.jefe_id = jefeValido(p.jefe_id, otro.id, todos);
   actualizar('usuarios', otro);
+  if (!estabaActivo && otro.activo === '1') {
+    enviarCorreo(otro.correo, 'Tu cuenta de Viáticos ya está activa', ['Hola ' + esc(otro.nombre) + ':', 'Ya puedes entrar con tu correo y tu clave para registrar tus gastos de viaje.']);
+  }
   // Si deja de ser supervisor o se desactiva, su equipo queda sin jefe directo.
   if (otro.rol === 'colaborador' || otro.activo !== '1') {
     todos.forEach(function (x) { if (x.jefe_id === otro.id && x.id !== otro.id) { x.jefe_id = ''; actualizar('usuarios', x); } });
