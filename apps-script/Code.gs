@@ -521,7 +521,7 @@ function guardarGasto(u, p) {
   const usuarios = leer('usuarios');
   const jefe = usuarios.filter(function (x) { return x.id === u.jefe_id && x.activo === '1'; })[0];
   const viaje = leer('viajes').filter(function (v) { return v.id === g.viaje_id; })[0];
-  enviarCorreo(jefe && jefe.id !== u.id ? jefe.correo : correosAdmin(usuarios, u.id), 'Gasto por revisar: ' + u.nombre + ' · $' + monto.toFixed(2),
+  enviarCorreo(jefe && jefe.id !== u.id ? jefe.correo : correosAdmin(usuarios, u.id), 'Nuevo gasto de viaje: ' + u.nombre + ' · $' + monto.toFixed(2),
     ['<b>' + esc(u.nombre) + '</b> registró un gasto de <b>$' + monto.toFixed(2) + '</b>.',
      esc(g.categoria) + (texto(g.comercio, 80) ? ' · ' + esc(texto(g.comercio, 80)) : '') + ' · ' + esc(g.fecha) + (viaje ? ' · Viaje: ' + esc(viaje.destino) : ''),
      fotoId ? 'Incluye la foto de la factura.' : 'No adjuntó factura.']);
